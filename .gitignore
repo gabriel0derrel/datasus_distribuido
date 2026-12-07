@@ -1,0 +1,4 @@
+/build/
+/data/estado_*/
+/data/municipios/*.bin
+/data/municipios/*.bin.tmp.*

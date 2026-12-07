@@ -75,16 +75,13 @@ O Município atua como terminal de acesso ao sistema, sendo responsável por rec
 Os municípios comsumirão arquivos de teste (.csv com user_id e service).
 
 ## Estrutura de Arquivos
-A Lógica de Federação, Estado e Município deve estar em arquivos diferentes, modularizados.
 
-src/: Abriga os arquivos de implementação agrupados por camada ou subsistema em vez de espalhar lógicas relacionadas por pastas sem conexão.
+- federacao/: implementação específica do servidor de Federação.
+- estado/: implementação específica do Estado.
+- municipio/: implementação específica do processo municipal e sua interface.
+- common/: contratos e utilitários compartilhados (model, protocol, network e persistence), com seus testes unitários.
+- data/: persistência dos dados de execução do sistema.
+- Makefile: compilação do sistema.
+- execucao.md: instruções de compilação e execução.
 
-include/: Mantém as interfaces exportadas e os contratos de dados claros e separados dos detalhes de implementação privados.
-
-tests/: testes unitários.
-
-data/: Persistencia dos dados de execução do sistema.
-
-makefile: O Makefile de compilação do sistema.
-
-execucao.md: Arquivo Markdown detalhando como realizar a compilação de a execução do sistema.
+Cada pasta de camada contém apenas a lógica correspondente; os contratos e utilitários comuns ficam separados em common/. Não há diretórios src/ ou include/.
