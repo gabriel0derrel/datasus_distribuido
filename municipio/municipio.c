@@ -111,7 +111,11 @@ static int salvar_dados(const char *caminho, struct dados_municipio *dados)
                            colecoes, 2u);
 }
 
-static int carregar_dados(const char *caminho, struct dados_municipio *dados)
+static int validar_dados_municipais(const struct dados_municipio *dados,
+                                    uint16_t municipio_global);
+
+static int carregar_dados(const char *caminho, uint16_t municipio_global,
+                          struct dados_municipio *dados)
 {
     memset(dados, 0, sizeof(*dados));
     dados->estado.marca = MARCA_MUNICIPIO;
@@ -141,6 +145,15 @@ static int carregar_dados(const char *caminho, struct dados_municipio *dados)
     dados->capacidade_fila = dados->quantidade_fila;
     dados->historico = colecoes[0].registros;
     dados->fila = colecoes[1].registros;
+    if (validar_dados_municipais(dados, municipio_global) < 0) {
+        int erro = errno;
+        free(dados->historico);
+        free(dados->fila);
+        dados->historico = NULL;
+        dados->fila = NULL;
+        errno = erro;
+        return -1;
+    }
     return 0;
 }
 
@@ -186,6 +199,56 @@ static int validar_id_usuario(uint64_t id_usuario)
 
     return municipio_origem < MAX_MUNICIPALITIES &&
            municipio_origem / MUNICIPALITIES_PER_STATE == estado_origem;
+}
+
+static int validar_dados_municipais(const struct dados_municipio *dados,
+                                    uint16_t municipio_global)
+{
+    int64_t reservas[SERVICE_COUNT] = {0};
+    size_t indice_fila = 0u;
+
+    if (municipio_global >= MAX_MUNICIPALITIES ||
+        dados->estado.sequencia_transacoes > TRANSACTION_SEQUENCE_MASK ||
+        dados->estado.sequencia_transacoes != dados->quantidade_historico ||
+        dados->estado.estoque_disponivel[CONSULTA] < 0 ||
+        dados->estado.estoque_disponivel[VACINA] < 0 ||
+        dados->estado.estoque_reservado[CONSULTA] < 0 ||
+        dados->estado.estoque_reservado[VACINA] < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    for (size_t indice = 0; indice < dados->quantidade_historico; ++indice) {
+        const struct transacao_municipal *transacao = &dados->historico[indice];
+        uint32_t sequencia = (uint32_t)indice + 1u;
+
+        if (transacao->id_transacao !=
+                make_transaction_id(municipio_global, sequencia) ||
+            transacao->servico >= SERVICE_COUNT ||
+            transacao->situacao > TRANSACAO_REJEITADA ||
+            !validar_id_usuario(transacao->id_usuario)) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (transacao->situacao != TRANSACAO_PENDENTE)
+            continue;
+        if (indice_fila >= dados->quantidade_fila ||
+            dados->fila[indice_fila] != transacao->id_transacao ||
+            reservas[transacao->servico] == INT64_MAX) {
+            errno = EINVAL;
+            return -1;
+        }
+        ++reservas[transacao->servico];
+        ++indice_fila;
+    }
+
+    if (indice_fila != dados->quantidade_fila ||
+        dados->estado.estoque_reservado[CONSULTA] != reservas[CONSULTA] ||
+        dados->estado.estoque_reservado[VACINA] != reservas[VACINA]) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
 }
 
 static struct transacao_municipal *localizar_transacao(
@@ -240,6 +303,8 @@ static int aplicar_estoques(uint16_t municipio_global,
                             uint8_t confirmacao[11])
 {
     uint64_t id_ciclo;
+    uint64_t estoque_consultas;
+    uint64_t estoque_vacinas;
     uint16_t municipio_recebedor;
 
     if (requisicao->length != 42u) {
@@ -248,17 +313,20 @@ static int aplicar_estoques(uint16_t municipio_global,
     }
     municipio_recebedor = read_u16(requisicao->body);
     id_ciclo = read_u64(requisicao->body + 34);
+    estoque_consultas = read_u64(requisicao->body + 2);
+    estoque_vacinas = read_u64(requisicao->body + 10);
     if (municipio_recebedor != municipio_global || id_ciclo == 0u ||
-        id_ciclo < dados->estado.ultimo_ciclo_aplicado) {
+        id_ciclo < dados->estado.ultimo_ciclo_aplicado ||
+        estoque_consultas > INT64_MAX || estoque_vacinas > INT64_MAX) {
         errno = EPROTO;
         return -1;
     }
     if (id_ciclo > dados->estado.ultimo_ciclo_aplicado) {
         struct cabecalho_arquivo anterior = dados->estado;
         dados->estado.estoque_disponivel[CONSULTA] =
-            (int64_t)read_u64(requisicao->body + 2);
+            (int64_t)estoque_consultas;
         dados->estado.estoque_disponivel[VACINA] =
-            (int64_t)read_u64(requisicao->body + 10);
+            (int64_t)estoque_vacinas;
         dados->estado.obrigacoes_pendentes[CONSULTA] =
             read_u64(requisicao->body + 18);
         dados->estado.obrigacoes_pendentes[VACINA] =
@@ -310,8 +378,11 @@ static void *servir_rpc(void *argumento)
         int resultado = poll(&evento, 1u, 100);
         if (resultado > 0 && (evento.revents & POLLIN) != 0)
             rpc_atender();
-        else if (resultado < 0 && errno != EINTR)
+        else if (resultado < 0 && errno != EINTR) {
+            perror("Falha no poll do servidor RPC municipal");
+            encerrando = 1;
             break;
+        }
     }
     return NULL;
 }
@@ -552,7 +623,7 @@ int executar_municipio(int canal_pronto, uint8_t codigo_estado,
     sigemptyset(&acao.sa_mask);
     (void)sigaction(SIGTERM, &acao, NULL);
     (void)sigaction(SIGINT, &acao, NULL);
-    if (carregar_dados(caminho_estoque, &dados) < 0) {
+    if (carregar_dados(caminho_estoque, codigo_municipio, &dados) < 0) {
         perror("Não foi possível carregar os dados municipais");
         close(canal_pronto);
         return 1;
@@ -589,6 +660,17 @@ int executar_municipio(int canal_pronto, uint8_t codigo_estado,
     if (resultado == 0)
         resultado = acompanhar_pendentes(codigo_estado, codigo_municipio,
                                           &dados, caminho_estoque);
+    if (resultado == 0) {
+        printf("[Município %u] ativo; aguardando atualizações de estoque do Estado.\n",
+               codigo_municipio);
+        fflush(stdout);
+        while (!encerrando) {
+            struct timespec espera = {1, 0};
+            while (nanosleep(&espera, &espera) < 0 && errno == EINTR &&
+                   !encerrando)
+                ;
+        }
+    }
     if (resultado < 0) {
         perror("Falha no processamento RPC municipal");
         encerrando = 1;
