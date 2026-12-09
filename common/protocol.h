@@ -3,23 +3,19 @@
 
 #include <stdint.h>
 
-#define MAX_FRAME_BODY_SIZE 4096u
+#define MAX_FRAME_BODY_SIZE (1024u * 1024u)
 
 enum message_type {
     /* Cadastro Estado -> Federação: id[1], porta[2], tamanho do endereço[1], endereço. */
     MSG_FED_REGISTER = 1,
     MSG_FED_REGISTER_ACK = 2,
-    MSG_FED_HELLO = 3,
-    MSG_FED_HELLO_ACK = 4,
     MSG_FED_TABLE_REQUEST = 5,
     MSG_STATE_DEBT_TABLE = 6,
     MSG_FED_ALLOCATION = 7,
     MSG_STATE_ALLOCATION_ACK = 8,
     MSG_MUNI_SERVICE = 16,
-    MSG_MUNI_SERVICE_ACK = 17,
     MSG_STATE_MUNI_ALLOCATION = 18,
-    MSG_MUNI_ALLOCATION_ACK = 19,
-    MSG_STATE_SHUTDOWN = 20
+    MSG_MUNI_STATUS_REQUEST = 21
 };
 
 struct frame {
@@ -34,6 +30,8 @@ int send_frame(int fd, uint8_t type, const void *body, uint32_t length);
 /* Retorna 1 em sucesso, 0 em EOF limpo e -1 em erro de I/O ou CRC. */
 int recv_frame(int fd, struct frame *frame);
 void free_frame(struct frame *frame);
+
+uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho);
 
 uint16_t read_u16(const uint8_t *data);
 uint32_t read_u32(const uint8_t *data);

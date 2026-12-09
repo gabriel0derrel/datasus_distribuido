@@ -3,8 +3,10 @@
 #include "persistence.h"
 #include "protocol.h"
 #include "network.h"
+#include "rpc.h"
 
 #include <errno.h>
+#include <getopt.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <poll.h>
@@ -20,49 +22,91 @@
 #include <unistd.h>
 
 #define PORTA_ESTADO_BASE 1800u
-#define PORTA_MUNICIPIO_BASE 20000u
 #define TAMANHO_ENDERECO 256u
-#define TEMPO_ESPERA_REDE 60
-#define MARCA_COMPENSACOES UINT32_C(0x434d5031)
-#define VERSAO_COMPENSACOES 1u
+#define TEMPO_ESPERA_REDE 5
+#define MARCA_CICLO_ESTADO UINT32_C(0x43455331)
+#define MARCA_DADOS_ESTADO UINT32_C(0x44455331)
+
+enum etapa_ciclo {
+    CICLO_INATIVO = 0,
+    CICLO_RELATORIO_ENVIADO = 1,
+    CICLO_COMPENSACAO_RECEBIDA = 2,
+    CICLO_CONCLUIDO = 3
+};
 
 struct compensacoes_municipais {
-    uint32_t marca;
-    uint32_t versao;
     int64_t saldo_interno[MUNICIPALITIES_PER_STATE][SERVICE_COUNT];
-    uint64_t credito_externo[MUNICIPALITIES_PER_STATE][SERVICE_COUNT];
+    int32_t credito_externo[MUNICIPALITIES_PER_STATE][SERVICE_COUNT];
+    int32_t obrigacoes[MUNICIPALITIES_PER_STATE][SERVICE_COUNT];
+};
+
+struct divida_municipal {
+    uint8_t estado_origem;
+    uint16_t municipio_global;
+    uint64_t quantidade[SERVICE_COUNT];
+};
+
+struct transacao_estado {
+    uint32_t id_transacao;
+    uint16_t municipio_prestador;
+    uint64_t id_usuario;
+    uint8_t servico;
+    uint8_t situacao;
+    uint16_t motivo_rejeicao;
 };
 
 struct dados_estado {
-    uint8_t dividas[DEBT_TABLE_SIZE];
+    int32_t dividas[DEBT_TABLE_SIZE];
     struct compensacoes_municipais compensacoes;
-    char caminho_dividas[PATH_MAX];
-    char caminho_compensacoes[PATH_MAX];
+    struct divida_municipal *dividas_municipais;
+    size_t quantidade_dividas_municipais;
+    struct transacao_estado *historico;
+    size_t quantidade_historico;
+    uint32_t *fila;
+    size_t quantidade_fila;
+    char caminho_completo[PATH_MAX];
+};
+
+struct cabecalho_dados_estado {
+    uint32_t marca;
+    uint32_t versao;
+    int32_t dividas[DEBT_TABLE_SIZE];
+    struct compensacoes_municipais compensacoes;
+    uint64_t quantidade_dividas_municipais;
+    uint64_t quantidade_historico;
+    uint64_t quantidade_fila;
 };
 
 struct corte_mensal {
-    int valido;
-    uint8_t dividas[DEBT_TABLE_SIZE];
+    uint32_t marca;
+    uint32_t versao;
+    uint64_t id_ciclo;
+    uint8_t etapa;
+    int32_t dividas[DEBT_TABLE_SIZE];
     struct compensacoes_municipais compensacoes;
+    uint64_t estoque_estado[SERVICE_COUNT];
+    uint64_t deficit_estado[SERVICE_COUNT];
+    int32_t debitos_municipais[MUNICIPALITIES_PER_STATE][SERVICE_COUNT];
+    int32_t obrigacoes_novas[MUNICIPALITIES_PER_STATE][SERVICE_COUNT];
+    uint16_t municipios_com_estoque_enviado;
+    uint16_t municipios_com_confirmacao;
+    char caminho[PATH_MAX];
 };
 
 struct municipio_local {
-    int descritor;
     pid_t pid;
 };
 
-struct evento_descritor {
-    int type;
-    unsigned int indice;
-};
-
-enum tipo_evento {
-    EVENTO_FEDERACAO = 1,
-    EVENTO_MUNICIPIO = 2,
-    EVENTO_SERVIDOR = 3
-};
-
 static volatile sig_atomic_t continuar_executando = 1;
+
+static int comparar_transacoes(const void *primeira, const void *segunda)
+{
+    uint32_t a = ((const struct transacao_estado *)primeira)->id_transacao;
+    uint32_t b = ((const struct transacao_estado *)segunda)->id_transacao;
+    return (a > b) - (a < b);
+}
+
+static int salvar_ciclo(struct corte_mensal *corte);
 
 static void sinalizar_encerramento(int sinal)
 {
@@ -95,21 +139,77 @@ static void uso(const char *programa)
             "  --anunciar ENDERECO   endereço informado à Federação "
             "(padrão: 127.0.0.1)\n"
             "  --data-dir DIRETORIO  persistência (padrão: data)\n"
-            "  --csv-dir DIRETORIO   CSVs de entrada (padrão: data/csv)\n",
+            "  --csv-dir DIRETORIO   CSVs de entrada (padrão: usuarios)\n",
             programa);
 }
 
-static int salvar_dividas(const struct dados_estado *dados)
+static int salvar_dados_completos(const struct dados_estado *dados)
 {
-    return save_file_atomic(dados->caminho_dividas, dados->dividas,
-                                  sizeof(dados->dividas));
+    struct cabecalho_dados_estado cabecalho = {0};
+    cabecalho.marca = MARCA_DADOS_ESTADO;
+    cabecalho.versao = 3u;
+    memcpy(cabecalho.dividas, dados->dividas, sizeof(cabecalho.dividas));
+    cabecalho.compensacoes = dados->compensacoes;
+    cabecalho.quantidade_dividas_municipais = dados->quantidade_dividas_municipais;
+    cabecalho.quantidade_historico = dados->quantidade_historico;
+    cabecalho.quantidade_fila = dados->quantidade_fila;
+    struct colecao_arquivo colecoes[] = {
+        {&cabecalho.quantidade_dividas_municipais,
+         sizeof(*dados->dividas_municipais), dados->dividas_municipais},
+        {&cabecalho.quantidade_historico, sizeof(*dados->historico), dados->historico},
+        {&cabecalho.quantidade_fila, sizeof(*dados->fila), dados->fila}
+    };
+    return salvar_colecoes(dados->caminho_completo, &cabecalho,
+                           sizeof(cabecalho), colecoes, 3u);
 }
 
-static int salvar_compensacoes(const struct dados_estado *dados)
+static int carregar_dados_completos(const char *caminho,
+                                    struct dados_estado *dados)
 {
-    return save_file_atomic(dados->caminho_compensacoes,
-                                  &dados->compensacoes,
-                                  sizeof(dados->compensacoes));
+    struct cabecalho_dados_estado cabecalho = {0};
+    cabecalho.marca = MARCA_DADOS_ESTADO;
+    cabecalho.versao = 3u;
+    struct colecao_arquivo colecoes[] = {
+        {&cabecalho.quantidade_dividas_municipais, sizeof(*dados->dividas_municipais), NULL},
+        {&cabecalho.quantidade_historico, sizeof(*dados->historico), NULL},
+        {&cabecalho.quantidade_fila, sizeof(*dados->fila), NULL}
+    };
+    int resultado = carregar_colecoes(caminho, &cabecalho, sizeof(cabecalho),
+                                      colecoes, 3u);
+    if (resultado != 1)
+        return resultado;
+    memcpy(dados->dividas, cabecalho.dividas, sizeof(dados->dividas));
+    dados->compensacoes = cabecalho.compensacoes;
+    dados->quantidade_dividas_municipais = (size_t)cabecalho.quantidade_dividas_municipais;
+    dados->quantidade_historico = (size_t)cabecalho.quantidade_historico;
+    dados->quantidade_fila = (size_t)cabecalho.quantidade_fila;
+    dados->dividas_municipais = colecoes[0].registros;
+    dados->historico = colecoes[1].registros;
+    dados->fila = colecoes[2].registros;
+    if (dados->quantidade_historico > 0u)
+        qsort(dados->historico, dados->quantidade_historico,
+              sizeof(*dados->historico), comparar_transacoes);
+    return 1;
+}
+
+static int restaurar_dados_completos(struct dados_estado *dados)
+{
+    free(dados->dividas_municipais);
+    free(dados->historico);
+    free(dados->fila);
+    dados->dividas_municipais = NULL;
+    dados->historico = NULL;
+    dados->fila = NULL;
+    dados->quantidade_dividas_municipais = 0u;
+    dados->quantidade_historico = 0u;
+    dados->quantidade_fila = 0u;
+    memset(dados->dividas, 0, sizeof(dados->dividas));
+    memset(&dados->compensacoes, 0, sizeof(dados->compensacoes));
+    if (carregar_dados_completos(dados->caminho_completo, dados) != 1) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
 }
 
 static int carregar_dados_estado(struct dados_estado *dados,
@@ -119,52 +219,28 @@ static int carregar_dados_estado(struct dados_estado *dados,
     char diretorio_estado[PATH_MAX];
     int resultado;
 
+    memset(dados, 0, sizeof(*dados));
     if (snprintf(diretorio_estado, sizeof(diretorio_estado), "%s/estado_%u",
                  diretorio_dados, (unsigned int)codigo_estado) >=
         (int)sizeof(diretorio_estado) ||
-        snprintf(dados->caminho_dividas, sizeof(dados->caminho_dividas),
-                 "%s/dividas_interestaduais.bin", diretorio_estado) >=
-        (int)sizeof(dados->caminho_dividas) ||
-        snprintf(dados->caminho_compensacoes,
-                 sizeof(dados->caminho_compensacoes),
-                 "%s/compensacoes_municipais.bin", diretorio_estado) >=
-        (int)sizeof(dados->caminho_compensacoes)) {
+        snprintf(dados->caminho_completo, sizeof(dados->caminho_completo),
+                 "%s/dados_estado.bin", diretorio_estado) >=
+        (int)sizeof(dados->caminho_completo)) {
         errno = ENAMETOOLONG;
         return -1;
     }
     if (ensure_directory(diretorio_estado) < 0)
         return -1;
 
-    memset(dados->dividas, 0, sizeof(dados->dividas));
-    resultado = load_file_exact(dados->caminho_dividas, dados->dividas,
-                                       sizeof(dados->dividas));
+    resultado = carregar_dados_completos(dados->caminho_completo, dados);
     if (resultado < 0)
         return -1;
-    if (resultado == 0 && salvar_dividas(dados) < 0)
-        return -1;
-
-    memset(&dados->compensacoes, 0, sizeof(dados->compensacoes));
-    resultado = load_file_exact(dados->caminho_compensacoes,
-                                       &dados->compensacoes,
-                                       sizeof(dados->compensacoes));
-    if (resultado < 0)
-        return -1;
-    if (resultado == 0) {
-        dados->compensacoes.marca = MARCA_COMPENSACOES;
-        dados->compensacoes.versao = VERSAO_COMPENSACOES;
-        if (salvar_compensacoes(dados) < 0)
-            return -1;
-    } else if (dados->compensacoes.marca != MARCA_COMPENSACOES ||
-               dados->compensacoes.versao != VERSAO_COMPENSACOES) {
-        errno = EINVAL;
-        return -1;
-    }
-    return 0;
+    return resultado == 1 ? 0 : salvar_dados_completos(dados);
 }
 
 static int registrar_na_federacao(const char *endereco_federacao,
                                   uint16_t porta_federacao,
-                                  const char *endereco_anunciado,
+                                  const char *endereco_bind, const char *endereco_anunciado,
                                   uint8_t codigo_estado, uint16_t porta_estado)
 {
     uint8_t corpo[4u + TAMANHO_ENDERECO];
@@ -178,7 +254,8 @@ static int registrar_na_federacao(const char *endereco_federacao,
         errno = ENAMETOOLONG;
         return -1;
     }
-    descritor = tcp_connect(endereco_federacao, porta_federacao);
+    descritor = tcp_connect(endereco_federacao, porta_federacao,
+                             endereco_bind, porta_estado);
     if (descritor < 0)
         return -1;
     limite.tv_sec = TEMPO_ESPERA_REDE;
@@ -207,55 +284,26 @@ static int registrar_na_federacao(const char *endereco_federacao,
         return -1;
     }
     free_frame(&resposta);
-    close(descritor);
-    return 0;
-}
-
-static int aceitar_federacao(int servidor, uint8_t codigo_estado)
-{
-    struct sockaddr_storage origem;
-    socklen_t tamanho_origem = sizeof(origem);
-    struct frame identificacao;
-    uint8_t confirmacao = 0u;
-    struct timeval limite;
-    int descritor = accept(servidor, (struct sockaddr *)&origem,
-                           &tamanho_origem);
-    int recebido;
-
-    if (descritor < 0)
-        return -1;
-    limite.tv_sec = TEMPO_ESPERA_REDE;
-    limite.tv_usec = 0;
-    (void)setsockopt(descritor, SOL_SOCKET, SO_RCVTIMEO, &limite,
-                     sizeof(limite));
-    (void)setsockopt(descritor, SOL_SOCKET, SO_SNDTIMEO, &limite,
-                     sizeof(limite));
-    recebido = recv_frame(descritor, &identificacao);
-    if (recebido == 1 && identificacao.type == MSG_FED_HELLO &&
-        identificacao.length == 1u &&
-        identificacao.body[0] == codigo_estado)
-        confirmacao = 1u;
-    if (recebido == 1)
-        free_frame(&identificacao);
-    if (send_frame(descritor, MSG_FED_HELLO_ACK,
-                      &confirmacao, sizeof(confirmacao)) < 0 ||
-        confirmacao == 0u) {
-        close(descritor);
-        return -1;
-    }
     return descritor;
 }
 
-static int sinalizar_pronto(int descritor, uint8_t valor);
-static int aguardar_sinalizacao(int descritor, uint8_t *valor);
+static int atender_rpc_estado(uint32_t procedimento, const uint8_t *pedido,
+                               uint32_t tamanho_pedido, uint8_t *resposta,
+                               uint32_t *tamanho_resposta);
+
+static struct {
+    struct dados_estado *dados;
+    uint8_t codigo_estado;
+} contexto_rpc;
 
 static int iniciar_municipios(struct municipio_local municipios[
                                   MUNICIPALITIES_PER_STATE],
-                              uint8_t codigo_estado, int servidor_estado,
+                              uint8_t codigo_estado,
                               const char *diretorio_dados,
                               const char *diretorio_csv)
 {
     char diretorio_municipios[PATH_MAX];
+    pid_t pid_estado = getpid();
     unsigned int indice;
 
     if (snprintf(diretorio_municipios, sizeof(diretorio_municipios),
@@ -266,96 +314,52 @@ static int iniciar_municipios(struct municipio_local municipios[
     }
     if (ensure_directory(diretorio_municipios) < 0)
         return -1;
-
     for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
         int canal_pronto[2];
         uint16_t codigo_municipio =
             (uint16_t)(codigo_estado * MUNICIPALITIES_PER_STATE + indice);
-        uint16_t porta_municipio =
-            (uint16_t)(PORTA_MUNICIPIO_BASE + codigo_municipio);
         char caminho_csv[PATH_MAX];
         char caminho_estoque[PATH_MAX];
-        pid_t pid;
-        unsigned int anterior;
         uint8_t pronto = 0u;
-        int resultado_sinal;
+        ssize_t recebido;
+        pid_t pid;
 
         if (snprintf(caminho_csv, sizeof(caminho_csv),
                      "%s/municipio_%u.csv", diretorio_csv,
-                     (unsigned int)codigo_municipio) >=
-                (int)sizeof(caminho_csv) ||
+                     (unsigned int)codigo_municipio) >= (int)sizeof(caminho_csv) ||
             snprintf(caminho_estoque, sizeof(caminho_estoque),
                      "%s/municipio_%u.bin", diretorio_municipios,
-                     (unsigned int)codigo_municipio) >=
-                (int)sizeof(caminho_estoque)) {
+                     (unsigned int)codigo_municipio) >= (int)sizeof(caminho_estoque)) {
             errno = ENAMETOOLONG;
             return -1;
         }
         if (pipe(canal_pronto) < 0)
             return -1;
         pid = fork();
-        if (pid < 0) {
-            close(canal_pronto[0]);
-            close(canal_pronto[1]);
-            return -1;
-        }
         if (pid == 0) {
-            int servidor_municipio;
-            int descritor_rpc;
+            int resultado;
             close(canal_pronto[0]);
-            close(servidor_estado);
-            for (anterior = 0; anterior < indice; ++anterior) {
-                if (municipios[anterior].descritor >= 0)
-                    close(municipios[anterior].descritor);
-            }
-            (void)signal(SIGPIPE, SIG_IGN);
-            servidor_municipio = tcp_listen(
-                "127.0.0.1", porta_municipio, 1);
-            pronto = servidor_municipio >= 0 ? 1u : 0u;
-            if (sinalizar_pronto(canal_pronto[1], pronto) < 0 ||
-                pronto == 0u) {
-                if (servidor_municipio >= 0)
-                    close(servidor_municipio);
-                close(canal_pronto[1]);
-                _exit(1);
-            }
-            close(canal_pronto[1]);
-            descritor_rpc = accept(servidor_municipio, NULL, NULL);
-            close(servidor_municipio);
-            if (descritor_rpc < 0)
-                _exit(1);
-            (void)executar_municipio(descritor_rpc, codigo_estado,
-                                     codigo_municipio, caminho_csv,
-                                     caminho_estoque);
-            close(descritor_rpc);
-            _exit(0);
+            rpc_fechar_copia();
+            resultado = executar_municipio(canal_pronto[1], codigo_estado,
+                                            codigo_municipio, pid_estado, caminho_csv,
+                                            caminho_estoque);
+            _exit(resultado);
         }
         close(canal_pronto[1]);
-        municipios[indice].pid = pid;
-        resultado_sinal = aguardar_sinalizacao(canal_pronto[0], &pronto);
-        if (resultado_sinal < 0 || pronto == 0u) {
-            int erro = resultado_sinal < 0 ? errno : EADDRINUSE;
+        if (pid < 0) {
             close(canal_pronto[0]);
-            (void)kill(pid, SIGTERM);
-            (void)waitpid(pid, NULL, 0);
-            municipios[indice].pid = -1;
-            errno = erro;
             return -1;
         }
+        municipios[indice].pid = pid;
+        do {
+            recebido = read(canal_pronto[0], &pronto, 1u);
+        } while (recebido < 0 && errno == EINTR);
         close(canal_pronto[0]);
-        municipios[indice].descritor =
-            tcp_connect("127.0.0.1", porta_municipio);
-        if (municipios[indice].descritor < 0) {
-            int erro = errno;
-            (void)kill(pid, SIGTERM);
-            (void)waitpid(pid, NULL, 0);
-            municipios[indice].pid = -1;
-            errno = erro;
+        if (recebido != 1 || pronto != 1u) {
+            errno = EIO;
             return -1;
         }
-        printf("Município %u RPC em 127.0.0.1:%u.\n",
-               (unsigned int)codigo_municipio,
-               (unsigned int)porta_municipio);
+        printf("Município %u registrado no rpcbind.\n", codigo_municipio);
     }
     return 0;
 }
@@ -369,30 +373,99 @@ static int validar_origem(uint64_t id_usuario, uint8_t *estado_origem,
            *municipio_origem / MUNICIPALITIES_PER_STATE == *estado_origem;
 }
 
-static int sinalizar_pronto(int descritor, uint8_t valor)
+static int indice_municipio_local(uint16_t municipio_global,
+                                  uint8_t codigo_estado,
+                                  unsigned int *indice)
 {
-    ssize_t escritos;
-    do {
-        escritos = write(descritor, &valor, sizeof(valor));
-    } while (escritos < 0 && errno == EINTR);
-    if (escritos == (ssize_t)sizeof(valor))
-        return 0;
-    if (escritos >= 0)
-        errno = EIO;
-    return -1;
+    unsigned int primeiro =
+        (unsigned int)codigo_estado * MUNICIPALITIES_PER_STATE;
+    if (municipio_global < primeiro ||
+        municipio_global >= primeiro + MUNICIPALITIES_PER_STATE)
+        return -1;
+    *indice = (unsigned int)municipio_global - primeiro;
+    return 0;
 }
 
-static int aguardar_sinalizacao(int descritor, uint8_t *valor)
+static int adicionar_divida_municipal(struct dados_estado *dados,
+                                      uint8_t estado_origem,
+                                      uint16_t municipio_origem,
+                                      unsigned int servico)
 {
-    ssize_t lidos;
-    do {
-        lidos = read(descritor, valor, sizeof(*valor));
-    } while (lidos < 0 && errno == EINTR);
-    if (lidos == (ssize_t)sizeof(*valor))
-        return 0;
-    if (lidos >= 0)
-        errno = EPIPE;
-    return -1;
+    size_t indice;
+    struct divida_municipal *novas_dividas;
+
+    for (indice = 0; indice < dados->quantidade_dividas_municipais; ++indice) {
+        struct divida_municipal *divida = &dados->dividas_municipais[indice];
+        if (divida->estado_origem == estado_origem &&
+            divida->municipio_global == municipio_origem) {
+            if (divida->quantidade[servico] == UINT64_MAX) {
+                errno = ERANGE;
+                return -1;
+            }
+            ++divida->quantidade[servico];
+            return 0;
+        }
+    }
+    if (dados->quantidade_dividas_municipais == SIZE_MAX / sizeof(*novas_dividas)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    novas_dividas = realloc(
+        dados->dividas_municipais,
+        (dados->quantidade_dividas_municipais + 1u) * sizeof(*novas_dividas));
+    if (novas_dividas == NULL)
+        return -1;
+    dados->dividas_municipais = novas_dividas;
+    memset(&dados->dividas_municipais[dados->quantidade_dividas_municipais],
+           0, sizeof(*novas_dividas));
+    dados->dividas_municipais[dados->quantidade_dividas_municipais].estado_origem =
+        estado_origem;
+    dados->dividas_municipais[dados->quantidade_dividas_municipais]
+        .municipio_global = municipio_origem;
+    dados->dividas_municipais[dados->quantidade_dividas_municipais]
+        .quantidade[servico] = 1u;
+    ++dados->quantidade_dividas_municipais;
+    return 0;
+}
+
+static size_t indice_transacao_estado(const struct dados_estado *dados,
+                                      uint32_t id_transacao)
+{
+    size_t inicio = 0u, fim = dados->quantidade_historico;
+    while (inicio < fim) {
+        size_t meio = inicio + (fim - inicio) / 2u;
+        if (dados->historico[meio].id_transacao < id_transacao)
+            inicio = meio + 1u;
+        else
+            fim = meio;
+    }
+    return inicio;
+}
+
+static struct transacao_estado *localizar_transacao_estado(
+    struct dados_estado *dados, uint32_t id_transacao)
+{
+    size_t indice = indice_transacao_estado(dados, id_transacao);
+    if (indice < dados->quantidade_historico &&
+        dados->historico[indice].id_transacao == id_transacao)
+        return &dados->historico[indice];
+    return NULL;
+}
+
+static int enfileirar_transacao(struct dados_estado *dados, uint32_t id_transacao)
+{
+    uint32_t *nova_fila;
+    if (dados->quantidade_fila == SIZE_MAX / sizeof(*nova_fila)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    nova_fila = realloc(dados->fila,
+                        (dados->quantidade_fila + 1u) * sizeof(*nova_fila));
+    if (nova_fila == NULL)
+        return -1;
+    dados->fila = nova_fila;
+    dados->fila[dados->quantidade_fila++] = id_transacao;
+    return 0;
 }
 
 static int registrar_atendimento(struct dados_estado *dados,
@@ -403,14 +476,14 @@ static int registrar_atendimento(struct dados_estado *dados,
 {
     uint8_t estado_origem;
     uint16_t municipio_origem;
-    unsigned int indice_servico = (unsigned int)tipo_servico;
-    unsigned int municipio_local_servidor;
-    struct compensacoes_municipais copia_compensacoes;
-    uint8_t copia_dividas[DEBT_TABLE_SIZE];
+    unsigned int servico = (unsigned int)tipo_servico;
+    unsigned int indice_servidor;
+    unsigned int indice_origem;
+    unsigned int posicao;
 
-    if (indice_servico >= SERVICE_COUNT ||
-        codigo_municipio_servidor >= MAX_MUNICIPALITIES ||
-        codigo_municipio_servidor / MUNICIPALITIES_PER_STATE != codigo_estado ||
+    if (servico >= SERVICE_COUNT ||
+        indice_municipio_local(codigo_municipio_servidor, codigo_estado,
+                               &indice_servidor) < 0 ||
         !validar_origem(id_usuario, &estado_origem, &municipio_origem)) {
         errno = EINVAL;
         return -1;
@@ -419,187 +492,223 @@ static int registrar_atendimento(struct dados_estado *dados,
         municipio_origem == codigo_municipio_servidor)
         return 0;
 
-    municipio_local_servidor =
-        codigo_municipio_servidor % MUNICIPALITIES_PER_STATE;
-    copia_compensacoes = dados->compensacoes;
-    memcpy(copia_dividas, dados->dividas, sizeof(copia_dividas));
-
     if (estado_origem == codigo_estado) {
-        unsigned int municipio_local_origem =
-            municipio_origem % MUNICIPALITIES_PER_STATE;
-        if (dados->compensacoes
-                .saldo_interno[municipio_local_servidor][indice_servico] ==
+        if (indice_municipio_local(municipio_origem, codigo_estado,
+                                   &indice_origem) < 0 ||
+            dados->compensacoes.saldo_interno[indice_servidor][servico] ==
                 INT64_MAX ||
-            dados->compensacoes
-                .saldo_interno[municipio_local_origem][indice_servico] ==
+            dados->compensacoes.saldo_interno[indice_origem][servico] ==
                 INT64_MIN) {
             errno = ERANGE;
             return -1;
         }
-        ++dados->compensacoes
-              .saldo_interno[municipio_local_servidor][indice_servico];
-        --dados->compensacoes
-              .saldo_interno[municipio_local_origem][indice_servico];
-        if (salvar_compensacoes(dados) == 0)
-            return 0;
-    } else {
-        unsigned int debt_index_estado =
-            debt_index(estado_origem, tipo_servico);
-        if (dados->dividas[debt_index_estado] == UINT8_MAX ||
-            dados->compensacoes
-                    .credito_externo[municipio_local_servidor]
-                                    [indice_servico] == UINT64_MAX) {
-            errno = ERANGE;
+        ++dados->compensacoes.saldo_interno[indice_servidor][servico];
+        --dados->compensacoes.saldo_interno[indice_origem][servico];
+        return 0;
+    }
+
+    posicao = debt_index(estado_origem, tipo_servico);
+    if (dados->dividas[posicao] == INT32_MAX ||
+        dados->compensacoes.credito_externo[indice_servidor][servico] ==
+            INT32_MAX) {
+        errno = ERANGE;
+        return -1;
+    }
+    if (adicionar_divida_municipal(dados, estado_origem,
+                                   municipio_origem, servico) < 0)
+        return -1;
+    ++dados->dividas[posicao];
+    ++dados->compensacoes.credito_externo[indice_servidor][servico];
+    return 0;
+}
+
+static int processar_fila_transacoes(struct dados_estado *dados,
+                                     uint8_t codigo_estado,
+                                     int ciclo_ativo)
+{
+    while (!ciclo_ativo && dados->quantidade_fila > 0u) {
+        uint32_t id_transacao = dados->fila[0];
+        struct transacao_estado *transacao =
+            localizar_transacao_estado(dados, id_transacao);
+        if (transacao == NULL) {
+            errno = EINVAL;
             return -1;
         }
-        ++dados->dividas[debt_index_estado];
-        ++dados->compensacoes
-              .credito_externo[municipio_local_servidor][indice_servico];
-        if (salvar_dividas(dados) == 0 && salvar_compensacoes(dados) == 0)
-            return 0;
-    }
-
-    dados->compensacoes = copia_compensacoes;
-    memcpy(dados->dividas, copia_dividas, sizeof(copia_dividas));
-    (void)salvar_dividas(dados);
-    (void)salvar_compensacoes(dados);
-    return -1;
-}
-
-static int atender_municipio(struct dados_estado *dados,
-                             uint8_t codigo_estado,
-                             uint16_t codigo_municipio,
-                             int descritor_municipio,
-                             const struct frame *requisicao)
-{
-    uint8_t confirmacao = 0u;
-    if (requisicao->type == MSG_MUNI_SERVICE &&
-        requisicao->length == 11u && requisicao->body[8] < SERVICE_COUNT &&
-        read_u16(requisicao->body + 9) == codigo_municipio &&
-        registrar_atendimento(
-            dados, codigo_estado, codigo_municipio,
-            read_u64(requisicao->body),
-            (enum servico)requisicao->body[8]) == 0) {
-        confirmacao = 1u;
-    }
-    return send_frame(descritor_municipio, MSG_MUNI_SERVICE_ACK,
-                         &confirmacao, sizeof(confirmacao));
-}
-
-static int distribuir_cota_municipal(uint32_t total,
-                                     const struct compensacoes_municipais
-                                         *compensacoes,
-                                     enum servico servico,
-                                     uint32_t cotas[MUNICIPALITIES_PER_STATE])
-{
-    uint64_t valores[MUNICIPALITIES_PER_STATE];
-    uint64_t soma = 0u;
-    uint64_t limite = (uint64_t)UINT32_MAX * MUNICIPALITIES_PER_STATE;
-    unsigned int indice;
-
-    for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
-        int64_t saldo =
-            compensacoes->saldo_interno[indice][(unsigned int)servico];
-        uint64_t credito =
-            compensacoes->credito_externo[indice][(unsigned int)servico];
-        uint64_t valor = 50u;
-
-        if (credito > limite - valor)
-            valor = limite;
-        else
-            valor += credito;
-        if (saldo < 0) {
-            uint64_t debito = (uint64_t)(-(saldo + 1)) + 1u;
-            valor = debito >= valor ? 0u : valor - debito;
-        } else if ((uint64_t)saldo > limite - valor) {
-            valor = limite;
+        if (registrar_atendimento(dados, codigo_estado,
+                                  transacao->municipio_prestador,
+                                  transacao->id_usuario,
+                                  (enum servico)transacao->servico) == 0) {
+            transacao->situacao = TRANSACAO_CONCLUIDA;
+            transacao->motivo_rejeicao = 0u;
         } else {
-            valor += (uint64_t)saldo;
+            transacao->situacao = TRANSACAO_REJEITADA;
+            transacao->motivo_rejeicao = (uint16_t)errno;
+            errno = 0;
         }
-        valores[indice] = valor;
-        soma += valor;
-    }
-
-    if (soma > total) {
-        uint64_t excesso = soma - total;
-        while (excesso > 0u) {
-            unsigned int ativos = 0u;
-            uint64_t parcela;
-            uint64_t resto;
-            for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice)
-                if (valores[indice] > 0u)
-                    ++ativos;
-            if (ativos == 0u)
-                break;
-            parcela = excesso / ativos;
-            resto = excesso % ativos;
-            if (parcela == 0u) {
-                for (indice = 0; indice < MUNICIPALITIES_PER_STATE &&
-                                 excesso > 0u; ++indice) {
-                    if (valores[indice] > 0u) {
-                        --valores[indice];
-                        --excesso;
-                    }
-                }
-                continue;
-            }
-            for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
-                uint64_t reduzir;
-                if (valores[indice] == 0u)
-                    continue;
-                reduzir = parcela + (resto > 0u ? 1u : 0u);
-                if (resto > 0u)
-                    --resto;
-                if (reduzir > valores[indice])
-                    reduzir = valores[indice];
-                valores[indice] -= reduzir;
-                excesso -= reduzir;
-            }
-        }
-    } else if (soma < total) {
-        uint64_t adicional = (uint64_t)total - soma;
-        uint64_t por_municipio = adicional / MUNICIPALITIES_PER_STATE;
-        uint64_t resto = adicional % MUNICIPALITIES_PER_STATE;
-        for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice)
-            valores[indice] += por_municipio + (indice < resto ? 1u : 0u);
-    }
-
-    for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
-        if (valores[indice] > UINT32_MAX) {
-            errno = ERANGE;
+        memmove(dados->fila, dados->fila + 1u,
+                (dados->quantidade_fila - 1u) * sizeof(*dados->fila));
+        --dados->quantidade_fila;
+        if (salvar_dados_completos(dados) < 0) {
+            (void)restaurar_dados_completos(dados);
             return -1;
         }
-        cotas[indice] = (uint32_t)valores[indice];
     }
     return 0;
 }
 
-static int receber_confirmacao_municipal(
-    struct dados_estado *dados, uint8_t codigo_estado,
-    uint16_t codigo_municipio, int descritor_municipio)
+static int finalizar_ciclo_estado(struct dados_estado *dados,
+                                  struct corte_mensal *corte,
+                                  uint8_t codigo_estado)
 {
-    for (;;) {
-        struct frame resposta;
-        int recebido = recv_frame(descritor_municipio, &resposta);
-        if (recebido != 1)
-            return -1;
-        if (resposta.type == MSG_MUNI_SERVICE) {
-            int resultado = atender_municipio(dados, codigo_estado,
-                                              codigo_municipio,
-                                              descritor_municipio, &resposta);
-            free_frame(&resposta);
-            if (resultado < 0)
-                return -1;
-            continue;
-        }
-        if (resposta.type != MSG_MUNI_ALLOCATION_ACK ||
-            resposta.length != 1u || resposta.body[0] != 1u) {
-            free_frame(&resposta);
-            return -1;
-        }
-        free_frame(&resposta);
+    unsigned int indice;
+    unsigned int servico;
+    uint16_t confirmacoes_esperadas =
+        (uint16_t)((1u << MUNICIPALITIES_PER_STATE) - 1u);
+
+    if ((corte->municipios_com_confirmacao & confirmacoes_esperadas) !=
+        confirmacoes_esperadas)
+        return 0;
+    for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice)
+        for (servico = 0; servico < SERVICE_COUNT; ++servico)
+            dados->compensacoes.obrigacoes[indice][servico] =
+                corte->obrigacoes_novas[indice][servico];
+    memset(dados->dividas, 0, sizeof(dados->dividas));
+    memset(dados->compensacoes.saldo_interno, 0,
+           sizeof(dados->compensacoes.saldo_interno));
+    memset(dados->compensacoes.credito_externo, 0,
+           sizeof(dados->compensacoes.credito_externo));
+    free(dados->dividas_municipais);
+    dados->dividas_municipais = NULL;
+    dados->quantidade_dividas_municipais = 0u;
+    if (salvar_dados_completos(dados) < 0) {
+        (void)restaurar_dados_completos(dados);
+        return -1;
+    }
+    corte->etapa = CICLO_CONCLUIDO;
+    corte->municipios_com_estoque_enviado = 0u;
+    corte->municipios_com_confirmacao = 0u;
+    memset(corte->dividas, 0, sizeof(corte->dividas));
+    memset(&corte->compensacoes, 0, sizeof(corte->compensacoes));
+    memset(corte->estoque_estado, 0, sizeof(corte->estoque_estado));
+    memset(corte->deficit_estado, 0, sizeof(corte->deficit_estado));
+    memset(corte->debitos_municipais, 0, sizeof(corte->debitos_municipais));
+    memset(corte->obrigacoes_novas, 0, sizeof(corte->obrigacoes_novas));
+    if (salvar_ciclo(corte) < 0)
+        return -1;
+    printf("Estado %u concluiu a compensação municipal.\n",
+           (unsigned int)codigo_estado);
+    return processar_fila_transacoes(dados, codigo_estado, 0);
+}
+
+static int atender_municipio(struct dados_estado *dados,
+                             uint16_t codigo_municipio,
+                             const struct frame *requisicao,
+                             uint8_t resposta[7])
+{
+    if (requisicao->type == MSG_MUNI_STATUS_REQUEST &&
+        requisicao->length == 6u &&
+        read_u16(requisicao->body + 4) == codigo_municipio &&
+        transaction_municipality_id(read_u32(requisicao->body)) == codigo_municipio) {
+        struct transacao_estado *transacao =
+            localizar_transacao_estado(dados, read_u32(requisicao->body));
+        memcpy(resposta, requisicao->body, 4u);
+        resposta[4] = transacao == NULL ? TRANSACAO_REJEITADA : transacao->situacao;
+        write_u16(resposta + 5, transacao == NULL ? ENOENT : transacao->motivo_rejeicao);
         return 0;
     }
+    if (requisicao->type == MSG_MUNI_SERVICE &&
+        requisicao->length == 15u && requisicao->body[12] < SERVICE_COUNT &&
+        read_u16(requisicao->body + 13) == codigo_municipio &&
+        transaction_municipality_id(read_u32(requisicao->body)) ==
+            codigo_municipio && transaction_sequence(read_u32(requisicao->body)) > 0u) {
+        uint32_t id_transacao = read_u32(requisicao->body);
+        struct transacao_estado *existente =
+            localizar_transacao_estado(dados, id_transacao);
+        if (existente == NULL) {
+            struct transacao_estado *novo;
+            size_t indice = indice_transacao_estado(dados, id_transacao);
+            if (dados->quantidade_historico == SIZE_MAX / sizeof(*novo)) {
+                errno = EOVERFLOW;
+                return -1;
+            }
+            novo = realloc(dados->historico,
+                           (dados->quantidade_historico + 1u) * sizeof(*novo));
+            if (novo == NULL)
+                return -1;
+            dados->historico = novo;
+            memmove(&dados->historico[indice + 1u], &dados->historico[indice],
+                    (dados->quantidade_historico - indice) * sizeof(*novo));
+            ++dados->quantidade_historico;
+            existente = &dados->historico[indice];
+            existente->id_transacao = id_transacao;
+            existente->municipio_prestador = codigo_municipio;
+            existente->id_usuario = read_u64(requisicao->body + 4);
+            existente->servico = requisicao->body[12];
+            existente->situacao = TRANSACAO_PENDENTE;
+            existente->motivo_rejeicao = 0u;
+            if (enfileirar_transacao(dados, id_transacao) < 0 ||
+                salvar_dados_completos(dados) < 0) {
+                (void)restaurar_dados_completos(dados);
+                return -1;
+            }
+        } else if (existente->municipio_prestador != codigo_municipio ||
+                   existente->id_usuario != read_u64(requisicao->body + 4) ||
+                   existente->servico != requisicao->body[12]) {
+            errno = EPROTO;
+            return -1;
+        }
+        write_u32(resposta, id_transacao);
+        resposta[4] = existente->situacao;
+        write_u16(resposta + 5, existente->motivo_rejeicao);
+        return 0;
+    }
+    errno = EPROTO;
+    return -1;
+}
+
+static int atender_rpc_estado(uint32_t procedimento, const uint8_t *pedido,
+                               uint32_t tamanho_pedido, uint8_t *resposta,
+                               uint32_t *tamanho_resposta)
+{
+    unsigned int indice;
+    uint16_t municipio;
+    struct frame requisicao = {(uint8_t)procedimento, tamanho_pedido,
+                                (uint8_t *)pedido};
+
+    if (procedimento == MSG_MUNI_SERVICE && tamanho_pedido == 15u)
+        municipio = read_u16(pedido + 13);
+    else if (procedimento == MSG_MUNI_STATUS_REQUEST && tamanho_pedido == 6u)
+        municipio = read_u16(pedido + 4);
+    else
+        return -1;
+    if (indice_municipio_local(municipio, contexto_rpc.codigo_estado, &indice) < 0)
+        return -1;
+    *tamanho_resposta = 7u;
+    return atender_municipio(contexto_rpc.dados, municipio,
+                             &requisicao, resposta);
+}
+
+static int calcular_saldo_municipal(const struct corte_mensal *corte,
+                                    unsigned int indice,
+                                    unsigned int servico,
+                                    int64_t *estoque,
+                                    uint64_t *obrigacao)
+{
+    int64_t interno = corte->compensacoes.saldo_interno[indice][servico];
+    /* Os outros três termos são int32_t e cabem juntos em int64_t. */
+    int64_t ajuste = (int64_t)INITIAL_MUNICIPALITY_QUOTA +
+        corte->compensacoes.credito_externo[indice][servico] -
+        corte->debitos_municipais[indice][servico] -
+        corte->compensacoes.obrigacoes[indice][servico];
+    if ((ajuste > 0 && interno > INT64_MAX - ajuste) ||
+        (ajuste < 0 && interno < INT64_MIN - ajuste)) {
+        errno = ERANGE;
+        return -1;
+    }
+    int64_t saldo = interno + ajuste;
+    *estoque = saldo > 0 ? saldo : 0;
+    *obrigacao = saldo < 0 ? (uint64_t)(-(saldo + 1)) + 1u : 0u;
+    return 0;
 }
 
 static int subtrair_saldo(int64_t atual, int64_t anterior, int64_t *resultado)
@@ -613,136 +722,290 @@ static int subtrair_saldo(int64_t atual, int64_t anterior, int64_t *resultado)
     return 0;
 }
 
+static int salvar_ciclo(struct corte_mensal *corte)
+{
+    return save_file_atomic(corte->caminho, corte, sizeof(*corte));
+}
+
+static int carregar_ciclo(struct corte_mensal *corte,
+                          const char *diretorio_dados,
+                          uint8_t codigo_estado)
+{
+    char caminho[PATH_MAX];
+    int resultado;
+
+    if (snprintf(caminho, sizeof(caminho),
+                 "%s/estado_%u/ciclo_compensacao.bin", diretorio_dados,
+                 (unsigned int)codigo_estado) >= (int)sizeof(caminho)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    resultado = load_file_exact(caminho, corte, sizeof(*corte));
+    if (resultado < 0)
+        return -1;
+    if (resultado == 0) {
+        memset(corte, 0, sizeof(*corte));
+        corte->marca = MARCA_CICLO_ESTADO;
+        corte->versao = 2u;
+    }
+    if (corte->marca != MARCA_CICLO_ESTADO || corte->versao != 2u ||
+        corte->etapa > CICLO_CONCLUIDO) {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(corte->caminho, caminho, strlen(caminho) + 1u);
+    return resultado == 0 ? salvar_ciclo(corte) : 0;
+}
+
+static int criar_relatorio_estado(const struct dados_estado *dados,
+                                  const struct corte_mensal *corte,
+                                  uint8_t codigo_estado,
+                                  uint8_t **relatorio,
+                                  uint32_t *tamanho_relatorio)
+{
+    size_t cabecalho = 9u + DEBT_TABLE_SIZE * 4u + SERVICE_COUNT * 8u + 4u;
+    size_t quantidade = dados->quantidade_dividas_municipais;
+    uint8_t *corpo;
+
+    if (quantidade > (MAX_FRAME_BODY_SIZE - cabecalho) / 19u) {
+        errno = EMSGSIZE;
+        return -1;
+    }
+    *tamanho_relatorio = (uint32_t)(cabecalho + quantidade * 19u);
+    corpo = malloc(*tamanho_relatorio);
+    if (corpo == NULL)
+        return -1;
+    write_u64(corpo, corte->id_ciclo);
+    corpo[8] = codigo_estado;
+    for (size_t i = 0; i < DEBT_TABLE_SIZE; ++i)
+        write_u32(corpo + 9u + i * 4u, (uint32_t)corte->dividas[i]);
+    for (unsigned int servico = 0; servico < SERVICE_COUNT; ++servico) {
+        uint64_t obrigacoes = 0u;
+        for (size_t i = 0; i < MUNICIPALITIES_PER_STATE; ++i)
+            obrigacoes += (uint64_t)corte->compensacoes.obrigacoes[i][servico];
+        write_u64(corpo + 9u + DEBT_TABLE_SIZE * 4u + servico * 8u, obrigacoes);
+    }
+    write_u32(corpo + cabecalho - 4u, (uint32_t)quantidade);
+    for (size_t i = 0; i < quantidade; ++i) {
+        const struct divida_municipal *divida = &dados->dividas_municipais[i];
+        size_t posicao = cabecalho + i * 19u;
+        corpo[posicao] = divida->estado_origem;
+        write_u16(corpo + posicao + 1u, divida->municipio_global);
+        write_u64(corpo + posicao + 3u, divida->quantidade[CONSULTA]);
+        write_u64(corpo + posicao + 11u, divida->quantidade[VACINA]);
+    }
+    *relatorio = corpo;
+    return 0;
+}
+
 static int distribuir_cotas(struct dados_estado *dados,
                             struct corte_mensal *corte,
-                            uint8_t codigo_estado,
-                            struct municipio_local municipios[
-                                MUNICIPALITIES_PER_STATE],
-                            const uint32_t totais[SERVICE_COUNT])
+                            uint8_t codigo_estado)
 {
-    uint32_t cotas[MUNICIPALITIES_PER_STATE][SERVICE_COUNT];
     unsigned int indice;
     unsigned int servico;
+    int64_t total_estoques[SERVICE_COUNT] = {0};
+    int64_t total_obrigacoes[SERVICE_COUNT] = {0};
 
-    for (servico = 0; servico < SERVICE_COUNT; ++servico) {
-        uint32_t alocacoes[MUNICIPALITIES_PER_STATE];
-        if (distribuir_cota_municipal(totais[servico],
-                                      &corte->compensacoes,
-                                      (enum servico)servico,
-                                      alocacoes) < 0)
-            return -1;
-        for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice)
-            cotas[indice][servico] = alocacoes[indice];
+    if (corte->etapa != CICLO_COMPENSACAO_RECEBIDA) {
+        errno = EPROTO;
+        return -1;
     }
 
     for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
-        uint8_t corpo[8];
-        uint16_t codigo_municipio = (uint16_t)(
-            codigo_estado * MUNICIPALITIES_PER_STATE + indice);
-        if (municipios[indice].descritor < 0)
-            return -1;
-        write_u32(corpo, cotas[indice][CONSULTA]);
-        write_u32(corpo + 4, cotas[indice][VACINA]);
-        if (send_frame(municipios[indice].descritor,
-                          MSG_STATE_MUNI_ALLOCATION,
-                          corpo, sizeof(corpo)) < 0)
-            return -1;
-        if (receber_confirmacao_municipal(
-                dados, codigo_estado, codigo_municipio,
-                municipios[indice].descritor) < 0)
-            return -1;
-    }
-
-    {
-        struct dados_estado copia = *dados;
-        unsigned int debt_index_estado;
-        unsigned int indice_municipio;
-        unsigned int tipo_servico;
-        for (debt_index_estado = 0;
-             debt_index_estado < DEBT_TABLE_SIZE;
-             ++debt_index_estado) {
-            if (dados->dividas[debt_index_estado] <
-                corte->dividas[debt_index_estado]) {
-                *dados = copia;
+        for (servico = 0; servico < SERVICE_COUNT; ++servico) {
+            int64_t estoque;
+            uint64_t obrigacao;
+            if (calcular_saldo_municipal(corte, indice, servico,
+                                         &estoque, &obrigacao) < 0 ||
+                obrigacao > INT32_MAX ||
+                total_estoques[servico] > INT64_MAX - estoque ||
+                total_obrigacoes[servico] >
+                    INT64_MAX - (int64_t)obrigacao) {
                 errno = ERANGE;
                 return -1;
             }
-            dados->dividas[debt_index_estado] = (uint8_t)(
-                dados->dividas[debt_index_estado] -
-                corte->dividas[debt_index_estado]);
+            total_estoques[servico] += estoque;
+            total_obrigacoes[servico] += (int64_t)obrigacao;
+            corte->obrigacoes_novas[indice][servico] = (int32_t)obrigacao;
         }
-        for (indice_municipio = 0;
-             indice_municipio < MUNICIPALITIES_PER_STATE;
-             ++indice_municipio) {
-            for (tipo_servico = 0; tipo_servico < SERVICE_COUNT;
-                 ++tipo_servico) {
-                int64_t saldo_atual = dados->compensacoes
-                    .saldo_interno[indice_municipio][tipo_servico];
-                int64_t saldo_anterior = corte->compensacoes
-                    .saldo_interno[indice_municipio][tipo_servico];
-                uint64_t credito_atual = dados->compensacoes
-                    .credito_externo[indice_municipio][tipo_servico];
-                uint64_t credito_anterior = corte->compensacoes
-                    .credito_externo[indice_municipio][tipo_servico];
-                int64_t saldo_novo;
-                if (credito_atual < credito_anterior ||
-                    subtrair_saldo(saldo_atual, saldo_anterior,
-                                   &saldo_novo) < 0) {
-                    *dados = copia;
-                    errno = ERANGE;
-                    return -1;
-                }
-                dados->compensacoes
-                    .saldo_interno[indice_municipio][tipo_servico] = saldo_novo;
-                dados->compensacoes
-                    .credito_externo[indice_municipio][tipo_servico] =
-                    credito_atual - credito_anterior;
-            }
-        }
-        if (salvar_dividas(dados) < 0 || salvar_compensacoes(dados) < 0) {
-            *dados = copia;
-            (void)salvar_dividas(dados);
-            (void)salvar_compensacoes(dados);
+    }
+    for (servico = 0; servico < SERVICE_COUNT; ++servico) {
+        int64_t total_liquido;
+        int64_t esperado;
+        if (corte->estoque_estado[servico] > INT64_MAX ||
+            corte->deficit_estado[servico] > INT64_MAX ||
+            subtrair_saldo(total_estoques[servico],
+                           total_obrigacoes[servico], &total_liquido) < 0 ||
+            subtrair_saldo((int64_t)corte->estoque_estado[servico],
+                           (int64_t)corte->deficit_estado[servico],
+                           &esperado) < 0 || total_liquido != esperado) {
+            errno = ERANGE;
             return -1;
         }
     }
-    memset(corte, 0, sizeof(*corte));
-    return 0;
+    if (salvar_ciclo(corte) < 0)
+        return -1;
+
+    for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
+        uint16_t codigo_municipio = (uint16_t)(
+            codigo_estado * MUNICIPALITIES_PER_STATE + indice);
+        uint16_t mascara = (uint16_t)(1u << indice);
+        uint8_t corpo[42];
+        int64_t consultas;
+        int64_t vacinas;
+        uint64_t obrigacao_consulta;
+        uint64_t obrigacao_vacina;
+        if ((corte->municipios_com_confirmacao & mascara) != 0u)
+            continue;
+        if (calcular_saldo_municipal(corte, indice, CONSULTA,
+                                     &consultas, &obrigacao_consulta) < 0 ||
+            calcular_saldo_municipal(corte, indice, VACINA,
+                                     &vacinas, &obrigacao_vacina) < 0)
+            return -1;
+        write_u16(corpo, codigo_municipio);
+        write_u64(corpo + 2, (uint64_t)consultas);
+        write_u64(corpo + 10, (uint64_t)vacinas);
+        write_u64(corpo + 18, obrigacao_consulta);
+        write_u64(corpo + 26, obrigacao_vacina);
+        write_u64(corpo + 34, corte->id_ciclo);
+        corte->municipios_com_estoque_enviado |= mascara;
+        if (salvar_ciclo(corte) < 0)
+            return -1;
+        {
+            uint8_t confirmacao[11];
+            int resultado = rpc_chamar(RPC_PROGRAMA_MUNICIPIO(codigo_municipio),
+                                        MSG_STATE_MUNI_ALLOCATION, corpo, sizeof(corpo),
+                                        confirmacao, sizeof(confirmacao), 1u);
+            struct pollfd pendente = {rpc_descritor(), POLLIN, 0};
+            while (poll(&pendente, 1u, 0) > 0 && (pendente.revents & POLLIN) != 0)
+                rpc_atender();
+            if (resultado < 0)
+                continue;
+            if (read_u16(confirmacao) != codigo_municipio ||
+                confirmacao[2] != 1u ||
+                read_u64(confirmacao + 3) != corte->id_ciclo) {
+                errno = EPROTO;
+                return -1;
+            }
+        }
+        corte->municipios_com_confirmacao |= mascara;
+        if (salvar_ciclo(corte) < 0)
+            return -1;
+    }
+    return finalizar_ciclo_estado(dados, corte, codigo_estado);
 }
 
 static int atender_federacao(struct dados_estado *dados,
                              struct corte_mensal *corte,
                              uint8_t codigo_estado,
-                             struct municipio_local municipios[
-                                 MUNICIPALITIES_PER_STATE],
                              int descritor_federacao,
                              const struct frame *requisicao)
 {
     if (requisicao->type == MSG_FED_TABLE_REQUEST &&
-        requisicao->length == 0u) {
-        if (!corte->valido) {
-            corte->valido = 1;
-            memcpy(corte->dividas, dados->dividas,
-                   sizeof(corte->dividas));
-            corte->compensacoes = dados->compensacoes;
+        requisicao->length == 8u) {
+        uint8_t *relatorio = NULL;
+        uint32_t tamanho = 0u;
+        uint64_t id_ciclo = read_u64(requisicao->body);
+        if (corte->etapa == CICLO_INATIVO ||
+            (corte->etapa == CICLO_CONCLUIDO &&
+             corte->id_ciclo != id_ciclo)) {
+            struct corte_mensal novo = *corte;
+            novo.id_ciclo = id_ciclo;
+            novo.etapa = CICLO_RELATORIO_ENVIADO;
+            memcpy(novo.dividas, dados->dividas,
+                   sizeof(novo.dividas));
+            novo.compensacoes = dados->compensacoes;
+            novo.municipios_com_estoque_enviado = 0u;
+            novo.municipios_com_confirmacao = 0u;
+            memset(novo.debitos_municipais, 0,
+                   sizeof(novo.debitos_municipais));
+            memset(novo.obrigacoes_novas, 0,
+                   sizeof(novo.obrigacoes_novas));
+            if (salvar_ciclo(&novo) < 0)
+                return -1;
+            *corte = novo;
+        } else if (corte->id_ciclo != id_ciclo) {
+            errno = EBUSY;
+            return -1;
         }
-        return send_frame(descritor_federacao,
-                             MSG_STATE_DEBT_TABLE,
-                             corte->dividas, sizeof(corte->dividas));
+        if (criar_relatorio_estado(dados, corte, codigo_estado,
+                                  &relatorio, &tamanho) < 0)
+            return -1;
+        {
+            int resultado = send_frame(descritor_federacao,
+                                       MSG_STATE_DEBT_TABLE,
+                                       relatorio, tamanho);
+            free(relatorio);
+            return resultado;
+        }
     }
     if (requisicao->type == MSG_FED_ALLOCATION &&
-        requisicao->length == 8u) {
-        uint32_t cotas[SERVICE_COUNT];
-        uint8_t confirmacao = 0u;
-        cotas[CONSULTA] = read_u32(requisicao->body);
-        cotas[VACINA] = read_u32(requisicao->body + 4);
-        if (distribuir_cotas(dados, corte, codigo_estado, municipios,
-                             cotas) == 0)
-            confirmacao = 1u;
-        else
-            perror("Não foi possível distribuir as cotas nos Municípios");
-        return send_frame(descritor_federacao, MSG_STATE_ALLOCATION_ACK,
-                             &confirmacao, sizeof(confirmacao));
+        requisicao->length >= 45u) {
+        uint64_t id_ciclo = read_u64(requisicao->body);
+        uint8_t estado_destino = requisicao->body[8];
+        uint32_t quantidade = read_u32(requisicao->body + 41u);
+        size_t tamanho_esperado = 45u + (size_t)quantidade * 18u;
+        uint8_t confirmacao[9] = {0u};
+        unsigned int indice;
+        if (id_ciclo != corte->id_ciclo ||
+            estado_destino != codigo_estado ||
+            tamanho_esperado != requisicao->length) {
+            errno = EPROTO;
+            return -1;
+        }
+        if (corte->etapa == CICLO_CONCLUIDO) {
+            write_u64(confirmacao, id_ciclo);
+            confirmacao[8] = 1u;
+            return send_frame(descritor_federacao,
+                              MSG_STATE_ALLOCATION_ACK,
+                              confirmacao, sizeof(confirmacao));
+        }
+        if (corte->etapa == CICLO_INATIVO) {
+            errno = EPROTO;
+            return -1;
+        }
+        struct corte_mensal novo = *corte;
+        uint16_t recebidos = 0u;
+        memset(novo.debitos_municipais, 0,
+               sizeof(novo.debitos_municipais));
+        novo.estoque_estado[CONSULTA] = read_u64(requisicao->body + 9u);
+        novo.estoque_estado[VACINA] = read_u64(requisicao->body + 17u);
+        novo.deficit_estado[CONSULTA] = read_u64(requisicao->body + 25u);
+        novo.deficit_estado[VACINA] = read_u64(requisicao->body + 33u);
+        for (indice = 0; indice < quantidade; ++indice) {
+            size_t posicao = 45u + (size_t)indice * 18u;
+            uint16_t municipio_global = read_u16(requisicao->body + posicao);
+            unsigned int local;
+            if (indice_municipio_local(municipio_global, codigo_estado,
+                                       &local) < 0) {
+                errno = EINVAL;
+                return -1;
+            }
+            uint64_t consultas = read_u64(requisicao->body + posicao + 2u);
+            uint64_t vacinas = read_u64(requisicao->body + posicao + 10u);
+            if ((recebidos & (1u << local)) != 0u ||
+                consultas > INT32_MAX || vacinas > INT32_MAX) {
+                errno = EINVAL;
+                return -1;
+            }
+            recebidos |= (uint16_t)(1u << local);
+            novo.debitos_municipais[local][CONSULTA] = (int32_t)consultas;
+            novo.debitos_municipais[local][VACINA] = (int32_t)vacinas;
+        }
+        novo.etapa = CICLO_COMPENSACAO_RECEBIDA;
+        if (salvar_ciclo(&novo) < 0)
+            return -1;
+        *corte = novo;
+        write_u64(confirmacao, id_ciclo);
+        confirmacao[8] = 1u;
+        if (send_frame(descritor_federacao, MSG_STATE_ALLOCATION_ACK,
+                       confirmacao, sizeof(confirmacao)) < 0)
+            return -1;
+        if (distribuir_cotas(dados, corte, codigo_estado) < 0) {
+            perror("Não foi possível distribuir os estoques municipais");
+        }
+        return 0;
     }
     errno = EPROTO;
     return -1;
@@ -752,18 +1015,12 @@ static void encerrar_municipios(
     struct municipio_local municipios[MUNICIPALITIES_PER_STATE])
 {
     unsigned int indice;
-    for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
-        if (municipios[indice].descritor >= 0) {
-            (void)send_frame(municipios[indice].descritor,
-                                MSG_STATE_SHUTDOWN, NULL, 0u);
-            close(municipios[indice].descritor);
-            municipios[indice].descritor = -1;
-        }
-    }
-    for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
+    for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice)
+        if (municipios[indice].pid > 0)
+            (void)kill(municipios[indice].pid, SIGTERM);
+    for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice)
         if (municipios[indice].pid > 0)
             (void)waitpid(municipios[indice].pid, NULL, 0);
-    }
 }
 
 int main(int quantidade_argumentos, char **argumentos)
@@ -772,14 +1029,11 @@ int main(int quantidade_argumentos, char **argumentos)
     const char *endereco_anunciado = "127.0.0.1";
     const char *endpoint_federacao = NULL;
     const char *diretorio_dados = "data";
-    const char *diretorio_csv = "data/csv";
+    const char *diretorio_csv = "usuarios";
     unsigned long codigo_estado_lido = MAX_STATES;
     unsigned long porta_estado_lida = 0ul;
     char endereco_federacao[TAMANHO_ENDERECO];
     uint16_t porta_federacao = 0u;
-    int porta_explicita = 0;
-    int registro_confirmado = 0;
-    int servidor;
     int descritor_federacao = -1;
     struct municipio_local municipios[MUNICIPALITIES_PER_STATE];
     struct dados_estado dados;
@@ -789,59 +1043,51 @@ int main(int quantidade_argumentos, char **argumentos)
     unsigned int indice;
 
     for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
-        municipios[indice].descritor = -1;
         municipios[indice].pid = -1;
     }
     memset(&corte, 0, sizeof(corte));
-    for (indice = 1; indice < (unsigned int)quantidade_argumentos; ++indice) {
-        if (strcmp(argumentos[indice], "--help") == 0) {
-            uso(argumentos[0]);
-            return 0;
-        } else if (strcmp(argumentos[indice], "--id") == 0 &&
-                   indice + 1u < (unsigned int)quantidade_argumentos) {
-            if (converter_uint(argumentos[++indice], MAX_STATES - 1u,
-                               &codigo_estado_lido) < 0) {
-                uso(argumentos[0]);
-                return 2;
-            }
-        } else if (strcmp(argumentos[indice], "--port") == 0 &&
-                   indice + 1u < (unsigned int)quantidade_argumentos) {
-            if (converter_uint(argumentos[++indice], 65535ul, &porta_estado_lida) < 0 ||
-                porta_estado_lida == 0ul) {
-                uso(argumentos[0]);
-                return 2;
-            }
-            porta_explicita = 1;
-        } else if (strcmp(argumentos[indice], "--federacao") == 0 &&
-                   indice + 1u < (unsigned int)quantidade_argumentos) {
-            endpoint_federacao = argumentos[++indice];
-        } else if (strcmp(argumentos[indice], "--bind") == 0 &&
-                   indice + 1u < (unsigned int)quantidade_argumentos) {
-            endereco_bind = argumentos[++indice];
-        } else if (strcmp(argumentos[indice], "--anunciar") == 0 &&
-                   indice + 1u < (unsigned int)quantidade_argumentos) {
-            endereco_anunciado = argumentos[++indice];
-        } else if (strcmp(argumentos[indice], "--data-dir") == 0 &&
-                   indice + 1u < (unsigned int)quantidade_argumentos) {
-            diretorio_dados = argumentos[++indice];
-        } else if (strcmp(argumentos[indice], "--csv-dir") == 0 &&
-                   indice + 1u < (unsigned int)quantidade_argumentos) {
-            diretorio_csv = argumentos[++indice];
-        } else {
-            uso(argumentos[0]);
-            return 2;
+    static const struct option opcoes[] = {
+        {"id", required_argument, NULL, 'i'},
+        {"port", required_argument, NULL, 'p'},
+        {"federacao", required_argument, NULL, 'f'},
+        {"bind", required_argument, NULL, 'b'},
+        {"anunciar", required_argument, NULL, 'a'},
+        {"data-dir", required_argument, NULL, 'd'},
+        {"csv-dir", required_argument, NULL, 'c'},
+        {"help", no_argument, NULL, 'h'},
+        {NULL, 0, NULL, 0}
+    };
+    int opcao;
+    opterr = 0;
+    while ((opcao = getopt_long(quantidade_argumentos, argumentos, "+", opcoes, NULL)) != -1) {
+        switch (opcao) {
+        case 'i':
+            if (converter_uint(optarg, MAX_STATES - 1u, &codigo_estado_lido) < 0)
+                goto argumentos_invalidos;
+            break;
+        case 'p':
+            if (converter_uint(optarg, 65535ul, &porta_estado_lida) < 0 ||
+                porta_estado_lida == 0ul)
+                goto argumentos_invalidos;
+            break;
+        case 'f': endpoint_federacao = optarg; break;
+        case 'b': endereco_bind = optarg; break;
+        case 'a': endereco_anunciado = optarg; break;
+        case 'd': diretorio_dados = optarg; break;
+        case 'c': diretorio_csv = optarg; break;
+        case 'h': uso(argumentos[0]); return 0;
+        default: goto argumentos_invalidos;
         }
     }
-    if (codigo_estado_lido >= MAX_STATES || endpoint_federacao == NULL) {
-        uso(argumentos[0]);
-        return 2;
-    }
+    if (optind != quantidade_argumentos || codigo_estado_lido >= MAX_STATES ||
+        endpoint_federacao == NULL)
+        goto argumentos_invalidos;
     if (parse_endpoint(endpoint_federacao, endereco_federacao,
                          sizeof(endereco_federacao), &porta_federacao) < 0) {
         uso(argumentos[0]);
         return 2;
     }
-    if (!porta_explicita)
+    if (porta_estado_lida == 0ul)
         porta_estado_lida = PORTA_ESTADO_BASE + codigo_estado_lido;
 
     memset(&acao, 0, sizeof(acao));
@@ -856,170 +1102,101 @@ int main(int quantidade_argumentos, char **argumentos)
         perror("Não foi possível carregar os dados do Estado");
         return 1;
     }
-    servidor = tcp_listen(endereco_bind, (uint16_t)porta_estado_lida,
-                                  MUNICIPALITIES_PER_STATE);
-    if (servidor < 0) {
-        perror("Não foi possível abrir a porta do Estado");
+    if (carregar_ciclo(&corte, diretorio_dados,
+                       (uint8_t)codigo_estado_lido) < 0) {
+        perror("Não foi possível carregar o ciclo mensal do Estado");
         return 1;
     }
-    if (iniciar_municipios(municipios, (uint8_t)codigo_estado_lido, servidor,
+    if (corte.etapa == CICLO_COMPENSACAO_RECEBIDA) {
+        corte.municipios_com_estoque_enviado &=
+            corte.municipios_com_confirmacao;
+        if (salvar_ciclo(&corte) < 0) {
+            perror("Não foi possível retomar os envios municipais");
+            return 1;
+        }
+    }
+    contexto_rpc.dados = &dados;
+    contexto_rpc.codigo_estado = (uint8_t)codigo_estado_lido;
+    if (rpc_iniciar(RPC_PROGRAMA_ESTADO(codigo_estado_lido), atender_rpc_estado) < 0) {
+        perror("Não foi possível registrar RPC do Estado; verifique o rpcbind");
+        return 1;
+    }
+    if (iniciar_municipios(municipios, (uint8_t)codigo_estado_lido,
                            diretorio_dados, diretorio_csv) < 0) {
         perror("Não foi possível iniciar os Municípios");
         encerrar_municipios(municipios);
-        close(servidor);
+        rpc_encerrar();
         return 1;
     }
-
-    if (registrar_na_federacao(endereco_federacao,
-                               porta_federacao,
-                               endereco_anunciado,
-                               (uint8_t)codigo_estado_lido,
-                               (uint16_t)porta_estado_lida) == 0) {
-        registro_confirmado = 1;
-    } else {
-        fprintf(stderr, "Federação ainda não disponível; o Estado tentará "
-                "registrar-se novamente.\\n");
-        proxima_tentativa = time(NULL) + 10;
+    if (corte.etapa == CICLO_COMPENSACAO_RECEBIDA &&
+        distribuir_cotas(&dados, &corte, (uint8_t)codigo_estado_lido) < 0) {
+        perror("Não foi possível retomar a distribuição municipal");
+    } else if ((corte.etapa == CICLO_INATIVO ||
+                corte.etapa == CICLO_CONCLUIDO) &&
+               processar_fila_transacoes(&dados,
+                                         (uint8_t)codigo_estado_lido, 0) < 0) {
+        perror("Não foi possível retomar a fila municipal");
     }
 
-    printf("Estado %lu ouvindo em %s:%lu com %u Municípios.\n",
+    printf("Estado %lu em %s:%lu com %u Municípios.\n",
            codigo_estado_lido, endereco_bind, porta_estado_lida,
            MUNICIPALITIES_PER_STATE);
     fflush(stdout);
     while (continuar_executando) {
-        struct pollfd descritores[2u + MUNICIPALITIES_PER_STATE];
-        struct evento_descritor eventos[2u + MUNICIPALITIES_PER_STATE];
-        nfds_t quantidade = 0;
         int resultado;
-        int espera = 1000;
-
-        descritores[quantidade].fd = servidor;
-        descritores[quantidade].events = POLLIN;
-        descritores[quantidade].revents = 0;
-        eventos[quantidade].type = EVENTO_SERVIDOR;
-        eventos[quantidade++].indice = 0u;
-
-        if (descritor_federacao >= 0) {
-            descritores[quantidade].fd = descritor_federacao;
-            descritores[quantidade].events = POLLIN | POLLHUP | POLLERR;
-            descritores[quantidade].revents = 0;
-            eventos[quantidade].type = EVENTO_FEDERACAO;
-            eventos[quantidade++].indice = 0u;
+        if (corte.etapa == CICLO_COMPENSACAO_RECEBIDA &&
+            distribuir_cotas(&dados, &corte,
+                             (uint8_t)codigo_estado_lido) < 0 &&
+            errno != EAGAIN && errno != EWOULDBLOCK) {
+            perror("A distribuição municipal continua pendente");
         }
-        for (indice = 0; indice < MUNICIPALITIES_PER_STATE; ++indice) {
-            if (municipios[indice].descritor < 0)
-                continue;
-            descritores[quantidade].fd = municipios[indice].descritor;
-            descritores[quantidade].events = POLLIN | POLLHUP | POLLERR;
-            descritores[quantidade].revents = 0;
-            eventos[quantidade].type = EVENTO_MUNICIPIO;
-            eventos[quantidade++].indice = indice;
+
+        if (descritor_federacao < 0 && time(NULL) >= proxima_tentativa) {
+            descritor_federacao = registrar_na_federacao(
+                endereco_federacao, porta_federacao, endereco_bind, endereco_anunciado,
+                (uint8_t)codigo_estado_lido, (uint16_t)porta_estado_lida);
+            proxima_tentativa = time(NULL) + 10;
         }
-        if (!registro_confirmado && time(NULL) >= proxima_tentativa)
-            espera = 0;
-        resultado = poll(descritores, quantidade, espera);
+        if ((corte.etapa == CICLO_INATIVO || corte.etapa == CICLO_CONCLUIDO) &&
+            processar_fila_transacoes(&dados, (uint8_t)codigo_estado_lido, 0) < 0)
+            perror("Não foi possível processar a fila municipal");
+        struct pollfd descritores[] = {
+            {descritor_federacao, POLLIN, 0},
+            {rpc_descritor(), POLLIN, 0}
+        };
+        resultado = poll(descritores, 2u, 1000);
         if (resultado < 0 && errno != EINTR) {
             perror("poll");
             break;
         }
-        if (!registro_confirmado && time(NULL) >= proxima_tentativa) {
-            if (registrar_na_federacao(endereco_federacao,
-                                       porta_federacao,
-                                       endereco_anunciado,
-                                       (uint8_t)codigo_estado_lido,
-                                       (uint16_t)porta_estado_lida) == 0) {
-                registro_confirmado = 1;
-                fprintf(stderr, "Estado %lu registrado na Federação.\n",
-                        codigo_estado_lido);
-            } else {
-                proxima_tentativa = time(NULL) + 10;
-            }
-        }
         if (resultado <= 0)
             continue;
-        {
-            nfds_t posicao;
-            for (posicao = 0; posicao < quantidade; ++posicao) {
-                if (descritores[posicao].revents == 0)
-                    continue;
-                if (eventos[posicao].type == EVENTO_SERVIDOR &&
-                    (descritores[posicao].revents & POLLIN) != 0) {
-                    int novo_descritor =
-                        aceitar_federacao(servidor,
-                                          (uint8_t)codigo_estado_lido);
-                    if (novo_descritor >= 0) {
-                        if (descritor_federacao >= 0)
-                            close(descritor_federacao);
-                        descritor_federacao = novo_descritor;
-                        registro_confirmado = 1;
-                        fprintf(stderr,
-                                "Federação conectada ao Estado %lu.\n",
-                                codigo_estado_lido);
-                        break;
-                    }
-                } else if (eventos[posicao].type == EVENTO_FEDERACAO) {
-                    if ((descritores[posicao].revents &
-                         (POLLHUP | POLLERR | POLLNVAL)) != 0) {
-                        close(descritor_federacao);
-                        descritor_federacao = -1;
-                        registro_confirmado = 0;
-                        proxima_tentativa = time(NULL) + 10;
-                    } else if ((descritores[posicao].revents & POLLIN) != 0) {
-                        struct frame requisicao;
-                        int recebido =
-                            recv_frame(descritor_federacao, &requisicao);
-                        if (recebido != 1 ||
-                            atender_federacao(&dados, &corte,
-                                              (uint8_t)codigo_estado_lido,
-                                              municipios,
-                                              descritor_federacao,
-                                              &requisicao) < 0) {
-                            if (recebido == 1)
-                                free_frame(&requisicao);
-                            close(descritor_federacao);
-                            descritor_federacao = -1;
-                            registro_confirmado = 0;
-                            proxima_tentativa = time(NULL) + 10;
-                        } else {
-                            free_frame(&requisicao);
-                        }
-                    }
-                } else if (eventos[posicao].type == EVENTO_MUNICIPIO) {
-                    unsigned int indice_municipio = eventos[posicao].indice;
-                    if ((descritores[posicao].revents &
-                         (POLLHUP | POLLERR | POLLNVAL)) != 0) {
-                        close(municipios[indice_municipio].descritor);
-                        municipios[indice_municipio].descritor = -1;
-                    } else if ((descritores[posicao].revents & POLLIN) != 0) {
-                        struct frame requisicao;
-                        int recebido = recv_frame(
-                            municipios[indice_municipio].descritor, &requisicao);
-                        uint16_t codigo_municipio = (uint16_t)(
-                            codigo_estado_lido * MUNICIPALITIES_PER_STATE +
-                            indice_municipio);
-                        if (recebido != 1 ||
-                            atender_municipio(&dados,
-                                              (uint8_t)codigo_estado_lido,
-                                              codigo_municipio,
-                                              municipios[indice_municipio]
-                                                  .descritor,
-                                              &requisicao) < 0) {
-                            if (recebido == 1)
-                                free_frame(&requisicao);
-                            close(municipios[indice_municipio].descritor);
-                            municipios[indice_municipio].descritor = -1;
-                        } else {
-                            free_frame(&requisicao);
-                        }
-                    }
-                }
-            }
+        int falhou = (descritores[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
+        if (!falhou && (descritores[0].revents & POLLIN) != 0) {
+            struct frame requisicao;
+            int recebido = recv_frame(descritor_federacao, &requisicao);
+            falhou = recebido != 1 ||
+                atender_federacao(&dados, &corte, (uint8_t)codigo_estado_lido,
+                                  descritor_federacao, &requisicao) < 0;
+            if (recebido == 1)
+                free_frame(&requisicao);
         }
+        if (falhou) {
+            close(descritor_federacao);
+            descritor_federacao = -1;
+            proxima_tentativa = time(NULL) + 10;
+        }
+        if ((descritores[1].revents & POLLIN) != 0)
+            rpc_atender();
     }
 
     if (descritor_federacao >= 0)
         close(descritor_federacao);
     encerrar_municipios(municipios);
-    close(servidor);
+    rpc_encerrar();
     return 0;
+
+argumentos_invalidos:
+    uso(argumentos[0]);
+    return 2;
 }

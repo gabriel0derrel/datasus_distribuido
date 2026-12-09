@@ -4,13 +4,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <limits.h>
 
 #define FRAME_MAGIC UINT32_C(0x44535553)
 #define PROTOCOL_VERSION 1u
 #define FRAME_HEADER_SIZE 10u
 #define CRC_SIZE 4u
 
-static uint32_t crc32(const uint8_t *dados, uint32_t tamanho)
+uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho)
 {
     uint32_t crc = UINT32_C(0xffffffff);
     uint32_t indice;
@@ -47,14 +52,39 @@ static int escrever_tudo(int descritor, const uint8_t *dados, size_t tamanho)
 }
 
 /* 1: leitura completa, 0: EOF antes de qualquer byte, -1: falha/truncamento. */
-static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho)
+static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho,
+                    int64_t limite_ms)
 {
     size_t total = 0;
 
     while (total < tamanho) {
-        ssize_t lidos = read(descritor, dados + total, tamanho - total);
+        struct timespec agora;
+        struct pollfd evento = {descritor, POLLIN, 0};
+        int espera = -1;
+        int pronto;
+        ssize_t lidos;
+        if (limite_ms != 0) {
+            if (clock_gettime(CLOCK_MONOTONIC, &agora) < 0)
+                return -1;
+            int64_t restante = limite_ms -
+                ((int64_t)agora.tv_sec * 1000 + agora.tv_nsec / 1000000);
+            if (restante <= 0) {
+                errno = ETIMEDOUT;
+                return -1;
+            }
+            espera = restante > INT_MAX ? INT_MAX : (int)restante;
+        }
+        pronto = poll(&evento, 1u, espera);
+        if (pronto < 0 && errno == EINTR)
+            continue;
+        if (pronto <= 0) {
+            if (pronto == 0)
+                errno = ETIMEDOUT;
+            return -1;
+        }
+        lidos = recv(descritor, dados + total, tamanho - total, MSG_DONTWAIT);
         if (lidos < 0) {
-            if (errno == EINTR)
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                 continue;
             return -1;
         }
@@ -129,7 +159,7 @@ int send_frame(int descritor, uint8_t tipo, const void *corpo,
     quadro[5] = tipo;
     write_u32(quadro + 6, tamanho_payload);
     write_u32(quadro + FRAME_HEADER_SIZE,
-               crc32((const uint8_t *)corpo, tamanho));
+               calcular_crc32((const uint8_t *)corpo, tamanho));
     if (tamanho > 0u)
         memcpy(quadro + FRAME_HEADER_SIZE + CRC_SIZE, corpo, tamanho);
 
@@ -146,6 +176,19 @@ int recv_frame(int descritor, struct frame *quadro_recebido)
     uint32_t tamanho_corpo;
     uint32_t crc_recebido;
     int resultado;
+    int64_t limite_ms = 0;
+    struct timeval timeout;
+    socklen_t tamanho_timeout = sizeof(timeout);
+    struct timespec agora;
+
+    if (getsockopt(descritor, SOL_SOCKET, SO_RCVTIMEO, &timeout, &tamanho_timeout) < 0)
+        return -1;
+    if (timeout.tv_sec != 0 || timeout.tv_usec != 0) {
+        if (clock_gettime(CLOCK_MONOTONIC, &agora) < 0)
+            return -1;
+        limite_ms = ((int64_t)agora.tv_sec + timeout.tv_sec) * 1000 +
+                    agora.tv_nsec / 1000000 + (timeout.tv_usec + 999) / 1000;
+    }
 
     if (quadro_recebido == NULL) {
         errno = EINVAL;
@@ -153,7 +196,7 @@ int recv_frame(int descritor, struct frame *quadro_recebido)
     }
     memset(quadro_recebido, 0, sizeof(*quadro_recebido));
 
-    resultado = ler_tudo(descritor, cabecalho, sizeof(cabecalho));
+    resultado = ler_tudo(descritor, cabecalho, sizeof(cabecalho), limite_ms);
     if (resultado <= 0)
         return resultado;
     if (read_u32(cabecalho) != FRAME_MAGIC ||
@@ -172,7 +215,7 @@ int recv_frame(int descritor, struct frame *quadro_recebido)
     payload = malloc(tamanho_payload);
     if (payload == NULL)
         return -1;
-    resultado = ler_tudo(descritor, payload, tamanho_payload);
+    resultado = ler_tudo(descritor, payload, tamanho_payload, limite_ms);
     if (resultado != 1) {
         free(payload);
         return resultado == 0 ? -1 : resultado;
@@ -180,7 +223,7 @@ int recv_frame(int descritor, struct frame *quadro_recebido)
 
     tamanho_corpo = tamanho_payload - CRC_SIZE;
     crc_recebido = read_u32(payload);
-    if (crc_recebido != crc32(payload + CRC_SIZE, tamanho_corpo)) {
+    if (crc_recebido != calcular_crc32(payload + CRC_SIZE, tamanho_corpo)) {
         free(payload);
         errno = EBADMSG;
         return -1;

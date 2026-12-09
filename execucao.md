@@ -1,86 +1,83 @@
 # Compilação e execução
 
-## Requisitos
-
-- Linux ou WSL com compilador C (cc ou GCC) e make.
-- A porta configurada na Federação e as portas dos Estados devem estar acessíveis entre os processos.
+Execute os comandos a partir da raiz do projeto.
 
 ## Compilar
 
-Na raiz do projeto:
+Em Debian/Ubuntu ou WSL com Ubuntu, instale as dependências e inicie o
+`rpcbind`, responsável por localizar as portas dos serviços RPC:
 
-    make
+```sh
+sudo apt install build-essential pkg-config libtirpc-dev rpcbind
+sudo systemctl start rpcbind
+```
 
-Os executáveis serão criados em build/federacao e build/estado.
+Se o sistema não usar `systemd`, inicie com `sudo service rpcbind start`.
 
-Os contratos de protocolo, modelo, rede e persistência compartilhados pelas camadas ficam em common/.
+```sh
+make
+```
 
-## Testes unitários
+Os programas compilados ficam em `build/federacao` e `build/estado`. Cada
+processo de Estado inicia seus dez Municípios automaticamente.
 
-Para compilar e executar os testes do layout do ID e da integridade CRC32:
+## Arquivos CSV de exemplo
 
-    make test
+O diretório `usuarios/` contém os 20 arquivos `municipio_<ID_GLOBAL>.csv`
+do exemplo com os Estados 0 e 1. Cada arquivo tem 12 solicitações sintéticas
+e o cabeçalho `user_id,service`. O serviço é `0` para consulta e `1` para
+vacina.
 
-## Preparar os CSVs
+Cada Estado administra dez Municípios. O código calcula o ID global como
+`10 * ID_ESTADO + indice_local`, com índice local de 0 a 9. Assim, o Estado 0
+usa os IDs 0 a 9, o Estado 1 usa 10 a 19 e o Estado 31 usa 310 a 319. Os
+vetores municipais de 10 × 2 pertencem a cada Estado, com uma linha por
+Município local e duas colunas para os serviços.
 
-Crie data/csv/municipio_<ID>.csv para cada Município que receberá entradas. O cabeçalho é opcional; cada linha de dados tem o ID do usuário e o serviço:
+## Executar localmente
 
-    mkdir -p data/csv
+Abra três terminais na raiz do projeto. Inicie primeiro a Federação:
 
-Exemplo do conteúdo de data/csv/municipio_0.csv:
+```sh
+./build/federacao
+```
 
-    user_id,service
-    262144,consulta
-    262145,vacina
+Em outro terminal, inicie o Estado 0:
 
-Os serviços aceitos são consulta, consultas, vacina, vacinas, 1 (consulta) e 2 (vacina). Linhas vazias, comentários iniciados por # e o cabeçalho user_id,service são ignorados.
+```sh
+./build/estado --id 0 --federacao 127.0.0.1:1701
+```
 
-Os Municípios possuem códigos globais de 0 a 319: o Estado 0 usa 0 a 9, o Estado 1 usa 10 a 19, e assim por diante. O arquivo municipio_0.csv é consumido pelo Município 0.
+Em um terceiro terminal, inicie o Estado 1:
 
-O ID de usuário é montado assim:
+```sh
+./build/estado --id 1 --federacao 127.0.0.1:1701
+```
 
-    user_id = (codigo_pessoa << 18) | (codigo_estado << 13) | codigo_municipio
+Município e Estado comunicam-se por ONC RPC, com XDR e CRC32 no payload.
+As portas RPC são escolhidas pela biblioteca e descobertas pelo `rpcbind`.
+O programa RPC municipal é `0x20000000 + ID_GLOBAL`; o estadual é
+`0x30000000 + ID_ESTADO`, ambos na versão 1. A Federação continua usando TCP.
 
-O código da pessoa ocupa 46 bits, o Estado ocupa os 5 bits seguintes e o Município ocupa os 13 bits finais. Por exemplo, 262145 representa uma pessoa de código 1, Estado 0 e Município 1.
+Os dados persistentes são gravados em `data/`. Mantenha esse diretório ao
+reiniciar os processos para retomar os dados e as etapas já registradas.
 
-Os CSVs são lidos uma vez quando o processo municipal inicia. O Município permanece ativo depois do fim do arquivo para receber atualizações de cotas do Estado.
+O mês avança a cada cinco minutos. Depois de quatro minutos sem resposta,
+o Estado é considerado inativo, mas conserva sua etapa pendente para retomar
+quando retornar. Os Estados disponíveis continuam participando dos períodos.
 
-Ao reiniciar os processos, os arquivos CSV presentes são lidos novamente. Mova ou remova os CSVs já consumidos antes de reiniciar para não repetir os atendimentos; os estoques permanecem salvos em data/.
+Para uma execução nova, use `--data-dir OUTRO_DIRETORIO` em todos os processos.
+Arquivos binários de versões anteriores do protótipo têm formato diferente e
+são recusados; mantenha os diretórios anteriores se precisar preservá-los.
 
-## Executar em uma máquina
+Encerre cada processo com `Ctrl+C`.
 
-Inicie a Federação primeiro:
+## Federação em outro computador
 
-    ./build/federacao --bind 0.0.0.0 --port 1701 --interval-seconds 60
-
-Em outros terminais, inicie os Estados. As portas padrão são 1800 + ID:
-
-    ./build/estado --id 0 --federacao 127.0.0.1:1701
-    ./build/estado --id 1 --federacao 127.0.0.1:1701
-
-Cada processo de Estado cria 10 processos de Município. A Federação inicia o repasse ao completar o intervalo configurado. No exemplo, o intervalo é de 60 segundos. Para antecipar o repasse, digite settle no terminal da Federação. Com --interval-seconds 0, os repasses ocorrem somente quando esse comando é digitado. Digite quit para encerrar a Federação.
-
-Cada Município abre uma porta TCP local exclusiva, calculada como 20000 + seu código global (20000 a 20319). O Estado usa essas conexões para as chamadas RPC. A comunicação entre Federação e Estado usa a porta indicada no cadastro do Estado.
-
-O intervalo padrão é de 30 dias. Para usar a porta 80 da configuração final, inicie a Federação com --port 80; em um sistema que reserva portas baixas, isso exige as permissões apropriadas.
-
-## Executar em máquinas diferentes
-
-Inicie cada Estado ouvindo em uma porta exclusiva e anuncie um endereço alcançável pela Federação:
-
-    ./build/estado --id 3 --port 1803 --bind 0.0.0.0 \
-      --anunciar 192.0.2.30 --federacao 198.51.100.10:1701
-
---anunciar deve conter o endereço IP ou nome que a Federação usará para conectar-se de volta ao Estado. Libere a porta do Estado no firewall. O endereço 127.0.0.1 é adequado apenas para processos na mesma máquina.
-
-## Persistência
-
-O diretório padrão é data/. Ele é criado automaticamente e contém:
-
-- estado_<ID>/dividas_interestaduais.bin: vetor de 64 posições uint8_t, com consulta e vacina para cada Estado de origem.
-- estado_<ID>/compensacoes_municipais.bin: saldos internos entre Municípios e créditos por atendimentos feitos para usuários de outros Estados.
-- municipios/municipio_<ID>.bin: estoque persistente de consultas e vacinas do Município.
-
-As gravações são feitas por arquivo temporário e substituição atômica. Ao receber o repasse mensal, cada Município substitui seus contadores pelas novas cotas. Como o vetor de dívidas especificado usa uint8_t, uma posição que já contém 255 ocorrências não aceita outra até o próximo repasse.
-
-Use --data-dir para escolher outro diretório de persistência e --csv-dir para apontar os CSVs para outra pasta.
+Na máquina dedicada, execute `./build/federacao --port 80`, com permissão
+para escutar essa porta. Em cada máquina de Estado, use
+`--federacao ENDERECO_DA_FEDERACAO:80 --anunciar ENDERECO_DO_ESTADO`.
+A conexão TCP é aberta pelo Estado e permanece aberta para os relatórios,
+compensações e confirmações. `--port` define sua porta TCP local
+(padrão: 1800 + ID do Estado). A Federação não abre uma segunda conexão
+para o Estado.
