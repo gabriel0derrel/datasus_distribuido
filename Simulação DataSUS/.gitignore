@@ -1,0 +1,11 @@
+/build/
+/data/federacao/*.bin
+/data/federacao/*.bin.tmp.*
+/data/estado_*/*.bin
+/data/estado_*/*.bin.tmp.*
+/data/municipios/*.bin
+/data/municipios/*.bin.tmp.*
+*.plist
+*.o
+*.d
+*.tmp.*
