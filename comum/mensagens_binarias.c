@@ -10,10 +10,9 @@
 #include <time.h>
 #include <limits.h>
 
-#define FRAME_MAGIC UINT32_C(0x44535553)
-#define PROTOCOL_VERSION 1u
-#define FRAME_HEADER_SIZE 10u
-#define CRC_SIZE 4u
+#define ASSINATURA_QUADRO UINT32_C(0x44535553)
+#define TAMANHO_CABECALHO_QUADRO 10u
+#define TAMANHO_CRC 4u
 
 uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho) {
     uint32_t crc = UINT32_C(0xffffffff);
@@ -94,83 +93,83 @@ static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho, int64_t limit
     return 1;
 }
 
-uint16_t read_u16(const uint8_t *dados) {
+uint16_t ler_u16(const uint8_t *dados) {
     return (uint16_t)(((uint16_t)dados[0] << 8u) | (uint16_t)dados[1]);
 }
 
-uint32_t read_u32(const uint8_t *dados) {
+uint32_t ler_u32(const uint8_t *dados) {
     return ((uint32_t)dados[0] << 24u) | ((uint32_t)dados[1] << 16u) | ((uint32_t)dados[2] << 8u) | (uint32_t)dados[3];
 }
 
-uint64_t read_u64(const uint8_t *dados) {
-    return ((uint64_t)read_u32(dados) << 32u) | (uint64_t)read_u32(dados + 4);
+uint64_t ler_u64(const uint8_t *dados) {
+    return ((uint64_t)ler_u32(dados) << 32u) | (uint64_t)ler_u32(dados + 4);
 }
 
-void write_u16(uint8_t *dados, uint16_t valor) {
+void escrever_u16(uint8_t *dados, uint16_t valor) {
     dados[0] = (uint8_t)(valor >> 8u);
     dados[1] = (uint8_t)valor;
 }
 
-void write_u32(uint8_t *dados, uint32_t valor) {
+void escrever_u32(uint8_t *dados, uint32_t valor) {
     dados[0] = (uint8_t)(valor >> 24u);
     dados[1] = (uint8_t)(valor >> 16u);
     dados[2] = (uint8_t)(valor >> 8u);
     dados[3] = (uint8_t)valor;
 }
 
-void write_u64(uint8_t *dados, uint64_t valor) {
-    write_u32(dados, (uint32_t)(valor >> 32u));
-    write_u32(dados + 4, (uint32_t)valor);
+void escrever_u64(uint8_t *dados, uint64_t valor) {
+    escrever_u32(dados, (uint32_t)(valor >> 32u));
+    escrever_u32(dados + 4, (uint32_t)valor);
 }
 
-int send_frame(int descritor, uint8_t tipo, const void *corpo, uint32_t tamanho) {
+int enviar_quadro(int descritor, uint8_t tipo, const void *corpo, uint32_t tamanho) {
     uint8_t *quadro;
-    uint32_t tamanho_payload;
+    uint32_t tamanho_conteudo;
     size_t tamanho_total;
     int resultado;
 
-    if (tamanho > MAX_FRAME_BODY_SIZE || (tamanho > 0u && corpo == NULL)) {
+    if (tamanho > TAMANHO_MAXIMO_CORPO || (tamanho > 0u && corpo == NULL)) {
         errno = EINVAL;
         return -1;
     }
 
-    tamanho_payload = tamanho + CRC_SIZE;
-    tamanho_total = FRAME_HEADER_SIZE + (size_t)tamanho_payload;
+    tamanho_conteudo = tamanho + TAMANHO_CRC;
+    tamanho_total = TAMANHO_CABECALHO_QUADRO + (size_t)tamanho_conteudo;
     quadro = malloc(tamanho_total);
     if (quadro == NULL)
         return -1;
 
-    write_u32(quadro, FRAME_MAGIC);
-    quadro[4] = PROTOCOL_VERSION;
+    escrever_u32(quadro, ASSINATURA_QUADRO);
+    quadro[4] = 1u; /* Versão no cabeçalho do quadro TCP. */
     quadro[5] = tipo;
-    write_u32(quadro + 6, tamanho_payload);
-    write_u32(quadro + FRAME_HEADER_SIZE, calcular_crc32((const uint8_t *)corpo, tamanho));
+    escrever_u32(quadro + 6, tamanho_conteudo);
+    escrever_u32(quadro + TAMANHO_CABECALHO_QUADRO, calcular_crc32((const uint8_t *)corpo, tamanho));
     if (tamanho > 0u)
-        memcpy(quadro + FRAME_HEADER_SIZE + CRC_SIZE, corpo, tamanho);
+        memcpy(quadro + TAMANHO_CABECALHO_QUADRO + TAMANHO_CRC, corpo, tamanho);
 
     resultado = escrever_tudo(descritor, quadro, tamanho_total);
     free(quadro);
     return resultado;
 }
 
-int recv_frame(int descritor, struct frame *quadro_recebido) {
-    uint8_t cabecalho[FRAME_HEADER_SIZE];
-    uint8_t *payload;
-    uint32_t tamanho_payload;
+int receber_quadro(int descritor, struct quadro *quadro_recebido) {
+    uint8_t cabecalho[TAMANHO_CABECALHO_QUADRO];
+    uint8_t *conteudo;
+    uint32_t tamanho_conteudo;
     uint32_t tamanho_corpo;
     uint32_t crc_recebido;
     int resultado;
     int64_t limite_ms = 0;
-    struct timeval timeout;
-    socklen_t tamanho_timeout = sizeof(timeout);
+    struct timeval prazo_recebimento;
+    socklen_t tamanho_prazo = sizeof(prazo_recebimento);
     struct timespec agora;
 
-    if (getsockopt(descritor, SOL_SOCKET, SO_RCVTIMEO, &timeout, &tamanho_timeout) < 0)
+    if (getsockopt(descritor, SOL_SOCKET, SO_RCVTIMEO, &prazo_recebimento, &tamanho_prazo) < 0)
         return -1;
-    if (timeout.tv_sec != 0 || timeout.tv_usec != 0) {
+    if (prazo_recebimento.tv_sec != 0 || prazo_recebimento.tv_usec != 0) {
         if (clock_gettime(CLOCK_MONOTONIC, &agora) < 0)
             return -1;
-        limite_ms = ((int64_t)agora.tv_sec + timeout.tv_sec) * 1000 + agora.tv_nsec / 1000000 + (timeout.tv_usec + 999) / 1000;
+        limite_ms = ((int64_t)agora.tv_sec + prazo_recebimento.tv_sec) * 1000 + agora.tv_nsec / 1000000 + (prazo_recebimento.tv_usec + 999) / 1000;
     }
 
     if (quadro_recebido == NULL) {
@@ -182,51 +181,51 @@ int recv_frame(int descritor, struct frame *quadro_recebido) {
     resultado = ler_tudo(descritor, cabecalho, sizeof(cabecalho), limite_ms);
     if (resultado <= 0)
         return resultado;
-    if (read_u32(cabecalho) != FRAME_MAGIC || cabecalho[4] != PROTOCOL_VERSION) {
+    if (ler_u32(cabecalho) != ASSINATURA_QUADRO || cabecalho[4] != 1u) {
         errno = EPROTO;
         return -1;
     }
 
-    tamanho_payload = read_u32(cabecalho + 6);
-    if (tamanho_payload < CRC_SIZE || tamanho_payload > MAX_FRAME_BODY_SIZE + CRC_SIZE) {
+    tamanho_conteudo = ler_u32(cabecalho + 6);
+    if (tamanho_conteudo < TAMANHO_CRC || tamanho_conteudo > TAMANHO_MAXIMO_CORPO + TAMANHO_CRC) {
         errno = EMSGSIZE;
         return -1;
     }
 
-    payload = malloc(tamanho_payload);
-    if (payload == NULL)
+    conteudo = malloc(tamanho_conteudo);
+    if (conteudo == NULL)
         return -1;
-    resultado = ler_tudo(descritor, payload, tamanho_payload, limite_ms);
+    resultado = ler_tudo(descritor, conteudo, tamanho_conteudo, limite_ms);
     if (resultado != 1) {
-        free(payload);
+        free(conteudo);
         return resultado == 0 ? -1 : resultado;
     }
 
-    tamanho_corpo = tamanho_payload - CRC_SIZE;
-    crc_recebido = read_u32(payload);
-    if (crc_recebido != calcular_crc32(payload + CRC_SIZE, tamanho_corpo)) {
-        free(payload);
+    tamanho_corpo = tamanho_conteudo - TAMANHO_CRC;
+    crc_recebido = ler_u32(conteudo);
+    if (crc_recebido != calcular_crc32(conteudo + TAMANHO_CRC, tamanho_corpo)) {
+        free(conteudo);
         errno = EBADMSG;
         return -1;
     }
 
-    quadro_recebido->type = cabecalho[5];
-    quadro_recebido->length = tamanho_corpo;
+    quadro_recebido->tipo = cabecalho[5];
+    quadro_recebido->tamanho = tamanho_corpo;
     if (tamanho_corpo > 0u) {
-        quadro_recebido->body = malloc(tamanho_corpo);
-        if (quadro_recebido->body == NULL) {
-            free(payload);
+        quadro_recebido->corpo = malloc(tamanho_corpo);
+        if (quadro_recebido->corpo == NULL) {
+            free(conteudo);
             return -1;
         }
-        memcpy(quadro_recebido->body, payload + CRC_SIZE, tamanho_corpo);
+        memcpy(quadro_recebido->corpo, conteudo + TAMANHO_CRC, tamanho_corpo);
     }
-    free(payload);
+    free(conteudo);
     return 1;
 }
 
-void free_frame(struct frame *quadro_recebido) {
+void liberar_quadro(struct quadro *quadro_recebido) {
     if (quadro_recebido == NULL)
         return;
-    free(quadro_recebido->body);
+    free(quadro_recebido->corpo);
     memset(quadro_recebido, 0, sizeof(*quadro_recebido));
 }

@@ -14,15 +14,15 @@
 
 #define TEMPO_CONEXAO_MS 1000
 
-static int conectar_com_timeout(int descritor, const struct sockaddr *endereco, socklen_t tamanho_endereco) {
+static int conectar_com_prazo(int descritor, const struct sockaddr *endereco, socklen_t tamanho_endereco) {
     struct pollfd evento;
     socklen_t tamanho_erro = sizeof(int);
-    int flags = fcntl(descritor, F_GETFL, 0);
+    int opcoes = fcntl(descritor, F_GETFL, 0);
     int erro_conexao;
     int resultado;
     int conectado = 0;
 
-    if (flags < 0 || fcntl(descritor, F_SETFL, flags | O_NONBLOCK) < 0)
+    if (opcoes < 0 || fcntl(descritor, F_SETFL, opcoes | O_NONBLOCK) < 0)
         return -1;
     if (connect(descritor, endereco, tamanho_endereco) == 0) {
         conectado = 1;
@@ -43,7 +43,7 @@ static int conectar_com_timeout(int descritor, const struct sockaddr *endereco, 
         }
     }
     erro_conexao = errno;
-    if (fcntl(descritor, F_SETFL, flags) < 0 && conectado)
+    if (fcntl(descritor, F_SETFL, opcoes) < 0 && conectado)
         return -1;
     if (!conectado) {
         errno = erro_conexao;
@@ -111,7 +111,7 @@ static int abrir_socket(const char *endereco, uint16_t porta, int servidor, int 
             (void)setsockopt(descritor, SOL_SOCKET, SO_REUSEADDR, &reutilizar, sizeof(reutilizar));
             if (bind(descritor, atual->ai_addr, atual->ai_addrlen) == 0 && listen(descritor, fila_espera) == 0)
                 break;
-        } else if (vincular_origem(descritor, atual->ai_family, origem, porta_origem) == 0 && conectar_com_timeout(descritor, atual->ai_addr, atual->ai_addrlen) == 0) {
+        } else if (vincular_origem(descritor, atual->ai_family, origem, porta_origem) == 0 && conectar_com_prazo(descritor, atual->ai_addr, atual->ai_addrlen) == 0) {
             break;
         }
         close(descritor);
@@ -122,21 +122,21 @@ static int abrir_socket(const char *endereco, uint16_t porta, int servidor, int 
     return descritor;
 }
 
-int tcp_listen(const char *endereco, uint16_t porta, int fila_espera) {
+int abrir_servidor_tcp(const char *endereco, uint16_t porta, int fila_espera) {
     return abrir_socket(endereco, porta, 1, fila_espera, NULL, 0u);
 }
 
-int tcp_connect(const char *endereco, uint16_t porta, const char *origem, uint16_t porta_origem) {
+int conectar_tcp(const char *endereco, uint16_t porta, const char *origem, uint16_t porta_origem) {
     return abrir_socket(endereco, porta, 0, 0, origem, porta_origem);
 }
 
-int parse_endpoint(const char *texto, char *endereco, size_t tamanho_endereco, uint16_t *porta) {
+int separar_endereco_e_porta(const char *texto, char *endereco, size_t capacidade_endereco, uint16_t *porta) {
     const char *separador;
     char *fim;
     unsigned long numero_porta;
-    size_t tamanho_host;
+    size_t tamanho_endereco;
 
-    if (texto == NULL || endereco == NULL || tamanho_endereco == 0u || porta == NULL) {
+    if (texto == NULL || endereco == NULL || capacidade_endereco == 0u || porta == NULL) {
         errno = EINVAL;
         return -1;
     }
@@ -145,8 +145,8 @@ int parse_endpoint(const char *texto, char *endereco, size_t tamanho_endereco, u
         errno = EINVAL;
         return -1;
     }
-    tamanho_host = (size_t)(separador - texto);
-    if (tamanho_host >= tamanho_endereco) {
+    tamanho_endereco = (size_t)(separador - texto);
+    if (tamanho_endereco >= capacidade_endereco) {
         errno = ENAMETOOLONG;
         return -1;
     }
@@ -155,8 +155,8 @@ int parse_endpoint(const char *texto, char *endereco, size_t tamanho_endereco, u
         errno = EINVAL;
         return -1;
     }
-    memcpy(endereco, texto, tamanho_host);
-    endereco[tamanho_host] = '\0';
+    memcpy(endereco, texto, tamanho_endereco);
+    endereco[tamanho_endereco] = '\0';
     *porta = (uint16_t)numero_porta;
     return 0;
 }

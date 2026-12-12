@@ -59,7 +59,7 @@ Após calcular a compensação estadual, envia ao respectivo Estado, juntamente 
 
 A compensação municipal complementa a compensação estadual, permitindo que os Estados distribuam corretamente as unidades recebidas entre seus Municípios. Os débitos municipais já estão contabilizados no cálculo da compensação estadual, não devendo ser descontados novamente no nível da Federação.
 
-**Encerramento da Compensação:** Considera-se a compensação como encerrada quando todos os Estados ativos participantes do ciclo confirmarem o recebimento da compensação. Após o fim da compensação, as estruturas temporárias utilizadas nos cálculos daquele ciclo podem ser resetadas. As obrigações pendentes, os registros necessários para ciclos incompletos e as informações de controle de transações não devem ser apagados.
+**Encerramento da Compensação:** Considera-se a compensação como encerrada quando todos os Estados ativos participantes do ciclo confirmarem o recebimento da compensação. Após o fim da compensação, as estruturas temporárias utilizadas nos cálculos daquele ciclo podem ser resetadas. As obrigações pendentes, os registros necessários para ciclos incompletos e as informações de controle de transmições não devem ser apagados.
 
 **Ordem:**
 1. A Federação solicita os relatórios aos Estados participantes.
@@ -247,7 +247,7 @@ A compensação municipal considera, para cada tipo de serviço, a base fixa de 
 
 Se o saldo calculado para um Município for negativo, seu estoque disponível será definido como zero, e o valor absoluto do saldo será registrado como obrigação municipal pendente, identificada pelo ID global do Município e pelo tipo de serviço. Essa obrigação será descontada da base de 50 unidades nas reposições dos meses posteriores, até sua quitação. Os saldos positivos não utilizados no fim do mês não são transportados para o período seguinte.
 
-**Encerramento da Compensação:** Considera-se a compensação como encerrada se todos os Municípios confirmarem o recebimento e a aplicação dos novos estoques. Após o fim da compensação, as estruturas temporárias utilizadas nos cálculos daquele ciclo devem ser resetadas. As obrigações municipais pendentes, os registros de transações e os dados necessários à recuperação de um ciclo incompleto devem ser preservados.
+**Encerramento da Compensação:** Considera-se a compensação como encerrada se todos os Municípios confirmarem o recebimento e a aplicação dos novos estoques. Após o fim da compensação, as estruturas temporárias utilizadas nos cálculos daquele ciclo devem ser resetadas. As obrigações municipais pendentes, os registros de transmições e os dados necessários à recuperação de um ciclo incompleto devem ser preservados.
 
 **Ordem de processamento:**
 1. Calcular os saldos municipais intraestaduais a partir do vetor de 20 posições.
@@ -284,17 +284,17 @@ Em que `E_{e,s}` representa o estoque estadual disponível recebido da Federaç�
 
 Durante o período de compensação, as novas requisições RPC vindas dos Municípios devem ser armazenadas em uma fila FIFO e processadas somente após a finalização da compensação. A fila preserva diretamente a ordem de chegada, sem necessidade de transferir os registros para uma pilha auxiliar.
 
-**Processamento assíncrono das requisições:** Ao receber uma requisição de atendimento, o Estado valida o CRC32 e verifica o identificador da transação. Em seguida, registra a requisição de forma persistente e retorna imediatamente ao Município uma resposta indicando que a transação foi recebida e está pendente. A chamada RPC não permanece bloqueada durante a compensação ou durante o processamento posterior.
+**Processamento assíncrono das requisições:** Ao receber uma requisição de atendimento, o Estado valida o CRC32 e verifica o identificador da transmição. Em seguida, registra a requisição de forma persistente e retorna imediatamente ao Município uma resposta indicando que a transmição foi recebida e está pendente. A chamada RPC não permanece bloqueada durante a compensação ou durante o processamento posterior.
 
-Quando a requisição puder ser processada, o Estado atualiza os registros de dívidas e créditos correspondentes e altera a situação da transação para concluída ou rejeitada. O Município pode consultar o estado da transação por meio de uma nova requisição RPC contendo seu ID global e o identificador da transação. A confirmação definitiva informa o resultado do atendimento. O Município somente decrementa seu contador após receber a confirmação definitiva de que o atendimento foi processado.
+Quando a requisição puder ser processada, o Estado atualiza os registros de dívidas e créditos correspondentes e altera a situação da transmição para concluída ou rejeitada. O Município pode consultar o estado da transmição por meio de uma nova requisição RPC contendo seu ID global e o identificador da transmição. A confirmação definitiva informa o resultado do atendimento. O Município somente decrementa seu contador após receber a confirmação definitiva de que o atendimento foi processado.
 
-Se o Estado receber novamente uma requisição com um identificador de transação já registrado, não deverá contabilizá-la outra vez. Deverá retornar a situação já armazenada para aquele identificador. Assim, retransmissões causadas por perda de resposta não geram créditos ou débitos duplicados.
+Se o Estado receber novamente uma requisição com um identificador de transmição já registrado, não deverá contabilizá-la outra vez. Deverá retornar a situação já armazenada para aquele identificador. Assim, retransmissões causadas por perda de resposta não geram créditos ou débitos duplicados.
 
-**Persistência de Dados:** Mantém, em arquivos binários dedicados, o vetor de dívidas interestaduais, o vetor de dívidas intraestaduais, os registros de compensações entre Municípios, os créditos municipais decorrentes de atendimentos realizados para usuários de outros Estados, as obrigações municipais pendentes e os registros das transações recebidas. Também persiste os vetores fixos de créditos interestaduais, débitos interestaduais recebidos e obrigações municipais pendentes, a fila FIFO de requisições pendentes, o histórico de transações com seus estados de processamento, as máscaras de controle de envio e confirmação dos Municípios e a última etapa concluída de cada compensação, atualizando os dados a cada alteração para permitir a retomada após encerramento inesperado.
+**Persistência de Dados:** Mantém, em arquivos binários dedicados, o vetor de dívidas interestaduais, o vetor de dívidas intraestaduais, os registros de compensações entre Municípios, os créditos municipais decorrentes de atendimentos realizados para usuários de outros Estados, as obrigações municipais pendentes e os registros das transmições recebidas. Também persiste os vetores fixos de créditos interestaduais, débitos interestaduais recebidos e obrigações municipais pendentes, a fila FIFO de requisições pendentes, o histórico de transmições com seus estados de processamento, as máscaras de controle de envio e confirmação dos Municípios e a última etapa concluída de cada compensação, atualizando os dados a cada alteração para permitir a retomada após encerramento inesperado.
 
 ### Estruturas de Dados do Estado
 
-O Estado mantém estruturas independentes para as dívidas estaduais, as compensações municipais intraestaduais, os créditos e débitos municipais interestaduais, as obrigações pendentes, a fila de requisições pendentes, o histórico de transações e o controle das confirmações dos Municípios. As coleções de tamanho variável que não possuem quantidade máxima previamente conhecida são representadas por pilhas, com exceção da fila FIFO de requisições pendentes e do histórico de transações, que possui consulta indexada pelo identificador da transação. As requisições pendentes são mantidas em uma fila FIFO, pois precisam ser processadas na ordem de chegada. Permanecem como vetores fixos o vetor de dívidas interestaduais de 64 posições, o vetor de dívidas intraestaduais de 20 posições e os vetores municipais de 10 × 2 posições para créditos interestaduais, débitos interestaduais recebidos e obrigações municipais pendentes. O controle de envio e confirmação dos estoques municipais é mantido por máscaras de bits, sem utilizar uma pilha ou uma coleção dinâmica.
+O Estado mantém estruturas independentes para as dívidas estaduais, as compensações municipais intraestaduais, os créditos e débitos municipais interestaduais, as obrigações pendentes, a fila de requisições pendentes, o histórico de transmições e o controle das confirmações dos Municípios. As coleções de tamanho variável que não possuem quantidade máxima previamente conhecida são representadas por pilhas, com exceção da fila FIFO de requisições pendentes e do histórico de transmições, que possui consulta indexada pelo identificador da transmição. As requisições pendentes são mantidas em uma fila FIFO, pois precisam ser processadas na ordem de chegada. Permanecem como vetores fixos o vetor de dívidas interestaduais de 64 posições, o vetor de dívidas intraestaduais de 20 posições e os vetores municipais de 10 × 2 posições para créditos interestaduais, débitos interestaduais recebidos e obrigações municipais pendentes. O controle de envio e confirmação dos estoques municipais é mantido por máscaras de bits, sem utilizar uma pilha ou uma coleção dinâmica.
 
 #### 1. Vetor de Dívidas Interestaduais
 
@@ -412,32 +412,32 @@ As obrigações pendentes atualizadas devem ser persistidas durante o processame
 
 #### 8. Fila FIFO de Requisições RPC Pendentes
 
-Durante o período de compensação, as requisições recebidas dos Municípios são armazenadas em uma fila FIFO e processadas após a finalização da compensação. Cada registro contém o ID global do Município solicitante, o ID do usuário, o identificador da transação, o tipo de serviço, o Estado de origem, o ID global do Município de origem e a situação do processamento. A fila contém somente transações ainda pendentes de processamento; quando uma transação é concluída ou rejeitada, ela é removida da fila, mas permanece registrada no histórico de transações.
+Durante o período de compensação, as requisições recebidas dos Municípios são armazenadas em uma fila FIFO e processadas após a finalização da compensação. Cada registro contém o ID global do Município solicitante, o ID do usuário, o identificador da transmição, o tipo de serviço, o Estado de origem, o ID global do Município de origem e a situação do processamento. A fila contém somente transmições ainda pendentes de processamento; quando uma transmição é concluída ou rejeitada, ela é removida da fila, mas permanece registrada no histórico de transmições.
 
-| Ordem de chegada | ID da transação | ID global do Município solicitante | ID do usuário | Serviço | Estado de origem | ID global do Município de origem | Situação |
+| Ordem de chegada | ID da transmição | ID global do Município solicitante | ID do usuário | Serviço | Estado de origem | ID global do Município de origem | Situação |
 |---:|---:|---:|---|---|---:|---:|---|
 | 1 | 1001 | 3 | ID do usuário A | Consulta (0) | 1 | 10 | Pendente |
 | 2 | 1002 | 7 | ID do usuário B | Vacina (1) | 0 | 2 | Pendente |
 
 A fila possui operações de inserção no final e remoção no início, preservando diretamente a ordem de chegada. Não é necessário utilizar uma pilha auxiliar. O Estado obtém o Estado e o ID global do Município de origem a partir do ID do usuário. O Município solicitante é identificado pelo ID global associado ao serviço RPC que originou a chamada.
 
-O identificador da transação é um `uint32_t` formado pelo ID global do Município nos 13 bits mais significativos e por um contador sequencial persistente de 19 bits nos bits restantes. O contador é incrementado e persistido antes do envio da requisição, garantindo identificadores distintos entre Municípios e após reinicializações. Uma requisição já registrada não pode ser contabilizada novamente. O Estado retorna imediatamente a situação pendente ao receber a requisição e, depois de processá-la, disponibiliza sua situação definitiva para consulta pelo Município.
+O identificador da transmição é um `uint32_t` formado pelo ID global do Município nos 13 bits mais significativos e por um contador sequencial persistente de 19 bits nos bits restantes. O contador é incrementado e persistido antes do envio da requisição, garantindo identificadores distintos entre Municípios e após reinicializações. Uma requisição já registrada não pode ser contabilizada novamente. O Estado retorna imediatamente a situação pendente ao receber a requisição e, depois de processá-la, disponibiliza sua situação definitiva para consulta pelo Município.
 
 As requisições só são contabilizadas após serem processadas. Enquanto estiverem pendentes, o Município não decrementa seu contador nem considera o atendimento concluído. A fila deve ser persistida para permitir a retomada após o encerramento inesperado do processo.
 
-#### 9. Histórico de Transações RPC
+#### 9. Histórico de Transmições RPC
 
-O Estado mantém um histórico persistente de todas as transações recebidas, incluindo as que já foram concluídas ou rejeitadas e, portanto, removidas da fila FIFO de requisições pendentes. O histórico permite localizar uma transação pelo seu identificador, consultar sua situação e impedir que retransmissões sejam contabilizadas novamente.
+O Estado mantém um histórico persistente de todas as transmições recebidas, incluindo as que já foram concluídas ou rejeitadas e, portanto, removidas da fila FIFO de requisições pendentes. O histórico permite localizar uma transmição pelo seu identificador, consultar sua situação e impedir que retransmissões sejam contabilizadas novamente.
 
-Cada registro contém, no mínimo, o ID da transação, o ID global do Município solicitante, o ID do usuário, o tipo de serviço e a situação atual da transação. Quando aplicável, também mantém o resultado do processamento ou o motivo da rejeição.
+Cada registro contém, no mínimo, o ID da transmição, o ID global do Município solicitante, o ID do usuário, o tipo de serviço e a situação atual da transmição. Quando aplicável, também mantém o resultado do processamento ou o motivo da rejeição.
 
-| ID da transação | ID global do Município solicitante | Serviço | Situação |
+| ID da transmição | ID global do Município solicitante | Serviço | Situação |
 |---:|---:|---|---|
 | 1001 | 3 | Consulta (0) | Pendente |
 | 1002 | 7 | Vacina (1) | Concluída |
 | 1003 | 1 | Consulta (0) | Rejeitada |
 
-O histórico pode ser implementado como uma tabela indexada pelo ID da transação ou como um arquivo persistente de registros acompanhado de um índice de consulta pelo identificador. A consulta ao histórico não deve depender da posição da transação na fila FIFO. Os registros permanecem armazenados mesmo após a conclusão ou rejeição, evitando a reutilização de identificadores e a contabilização duplicada de atendimentos.
+O histórico pode ser implementado como uma tabela indexada pelo ID da transmição ou como um arquivo persistente de registros acompanhado de um índice de consulta pelo identificador. A consulta ao histórico não deve depender da posição da transmição na fila FIFO. Os registros permanecem armazenados mesmo após a conclusão ou rejeição, evitando a reutilização de identificadores e a contabilização duplicada de atendimentos.
 
 #### 10. Controle de Envio e Confirmação dos Municípios
 
@@ -498,14 +498,14 @@ REQUISIÇÕES RPC DE ATENDIMENTO DOS MUNICÍPIOS
 
 FILA FIFO DE REQUISIÇÕES PENDENTES
         |
-        +---- transações ainda não processadas
+        +---- transmições ainda não processadas
         |
         v
-HISTÓRICO PERSISTENTE DE TRANSAÇÕES
+HISTÓRICO PERSISTENTE DE TRANSMIÇÕES
         |
-        +---- transações pendentes
-        +---- transações concluídas
-        +---- transações rejeitadas
+        +---- transmições pendentes
+        +---- transmições concluídas
+        +---- transmições rejeitadas
 ```
 
 ---
@@ -523,15 +523,15 @@ Possui a função de oferecer consultas e vacinas aos usuários.
 
 Se o usuário pertencer àquele Município, os contadores de consultas e vacinas são simplesmente decrementados após a confirmação definitiva do atendimento. Se o usuário pertencer a uma cidade diferente, mas do mesmo Estado, o contador também é decrementado após a confirmação, mas o Município se comunica com o Estado por meio de uma requisição informando o ID global do Município de origem do usuário. Caso o usuário pertença a outro Estado, a requisição enviada ao Estado também permite identificar o Estado e o ID global do Município de origem. A requisição identifica ainda o ID global do Município que realizou o atendimento, para que o Estado registre o crédito municipal correspondente e possa incluí-lo na próxima distribuição de recursos.
 
-Toda requisição de atendimento possui um identificador de transação único. O Município gera e persiste esse identificador antes de enviar a requisição. O identificador é formado pelo ID global do Município nos 13 bits mais significativos e por um contador sequencial persistente de 19 bits nos bits restantes; o contador é incrementado e persistido antes do envio. O identificador permite reconhecer retransmissões e impede que uma mesma solicitação seja contabilizada mais de uma vez.
+Toda requisição de atendimento possui um identificador de transmição único. O Município gera e persiste esse identificador antes de enviar a requisição. O identificador é formado pelo ID global do Município nos 13 bits mais significativos e por um contador sequencial persistente de 19 bits nos bits restantes; o contador é incrementado e persistido antes do envio. O identificador permite reconhecer retransmissões e impede que uma mesma solicitação seja contabilizada mais de uma vez.
 
-Após receber uma requisição, o Estado retorna imediatamente uma resposta indicando que a transação foi recebida e está pendente. O Município não mantém a chamada RPC bloqueada aguardando o processamento. Posteriormente, consulta o Estado por meio de uma requisição de consulta de situação, informando o identificador da transação. Quando receber a confirmação definitiva de que o atendimento foi processado, decrementa o contador correspondente e persiste o novo valor. Se a transação for rejeitada, o contador não é decrementado.
+Após receber uma requisição, o Estado retorna imediatamente uma resposta indicando que a transmição foi recebida e está pendente. O Município não mantém a chamada RPC bloqueada aguardando o processamento. Posteriormente, consulta o Estado por meio de uma requisição de consulta de situação, informando o identificador da transmição. Quando receber a confirmação definitiva de que o atendimento foi processado, decrementa o contador correspondente e persiste o novo valor. Se a transmição for rejeitada, o contador não é decrementado.
 
-Caso a requisição seja enviada durante o período de compensação, o Município mantém o atendimento como pendente até que o Estado finalize a compensação e processe a solicitação. Enquanto estiver pendente, a requisição não será contabilizada como atendimento concluído. O Município mantém o registro das solicitações pendentes para impedir que uma mesma transação seja enviada com um novo identificador.
+Caso a requisição seja enviada durante o período de compensação, o Município mantém o atendimento como pendente até que o Estado finalize a compensação e processe a solicitação. Enquanto estiver pendente, a requisição não será contabilizada como atendimento concluído. O Município mantém o registro das solicitações pendentes para impedir que uma mesma transmição seja enviada com um novo identificador.
 
 Se o contador disponível atingir o valor 0, apenas retorna uma mensagem informando a indisponibilidade de consultas ou vacinas. Requisições pendentes também devem ser consideradas para impedir que várias solicitações reservem simultaneamente a mesma unidade: o Município controla separadamente o estoque disponível e as unidades reservadas por atendimentos ainda sem confirmação definitiva, sem decrementar o estoque efetivo antes da confirmação.
 
-**Persistência de Dados:** O valor dos contadores é armazenado em um arquivo binário dedicado, onde cada processo possui seu próprio arquivo, atualizado a cada alteração. Além disso, quando o Município recebe os novos estoques do Estado, os valores atuais dos contadores são totalmente substituídos pelos valores recebidos. O estoque remanescente do período anterior não é acumulado. O arquivo também mantém os identificadores das transações enviadas e seus estados, incluindo as requisições pendentes, o histórico de transações concluídas ou rejeitadas e as unidades reservadas, para impedir duplicações e permitir a retomada após encerramento inesperado do processo. As reservas devem ser persistidas diretamente ou reconstruídas de forma confiável a partir das transações que ainda estão pendentes.
+**Persistência de Dados:** O valor dos contadores é armazenado em um arquivo binário dedicado, onde cada processo possui seu próprio arquivo, atualizado a cada alteração. Além disso, quando o Município recebe os novos estoques do Estado, os valores atuais dos contadores são totalmente substituídos pelos valores recebidos. O estoque remanescente do período anterior não é acumulado. O arquivo também mantém os identificadores das transmições enviadas e seus estados, incluindo as requisições pendentes, o histórico de transmições concluídas ou rejeitadas e as unidades reservadas, para impedir duplicações e permitir a retomada após encerramento inesperado do processo. As reservas devem ser persistidas diretamente ou reconstruídas de forma confiável a partir das transmições que ainda estão pendentes.
 
 **Acesso:** O Município atua como terminal de acesso ao sistema, sendo responsável por receber a solicitação do usuário e processá-la. O acesso é feito recebendo o ID de usuário e o tipo de serviço (consulta ou vacina). Os Municípios consumirão massas de teste (arquivos `.csv` com `user_id` e `service`), para simular o acesso de um cidadão ao Município. O campo `service` utiliza 0 para consulta e 1 para vacina.
 
@@ -571,9 +571,9 @@ int64_t estoque_reservado[2];
 
 Ao receber uma solicitação, o Município verifica se a disponibilidade real do serviço é maior que zero. Se houver unidade disponível, incrementa o contador de reservas antes de enviar a requisição ao Estado. Se não houver, retorna uma mensagem informando a indisponibilidade do serviço.
 
-Quando o Estado confirmar definitivamente o atendimento, o Município decrementa em uma unidade tanto `estoque_disponivel` quanto `estoque_reservado`. Quando o Estado rejeitar a transação, o Município decrementa somente `estoque_reservado`, mantendo inalterado o estoque disponível. Enquanto não houver confirmação definitiva, a unidade permanece reservada e não pode ser comprometida por outra solicitação.
+Quando o Estado confirmar definitivamente o atendimento, o Município decrementa em uma unidade tanto `estoque_disponivel` quanto `estoque_reservado`. Quando o Estado rejeitar a transmição, o Município decrementa somente `estoque_reservado`, mantendo inalterado o estoque disponível. Enquanto não houver confirmação definitiva, a unidade permanece reservada e não pode ser comprometida por outra solicitação.
 
-Ao receber os novos estoques após a compensação mensal, o Município substitui integralmente os valores de `estoque_disponivel` pelos valores recebidos do Estado. As reservas associadas a transações ainda pendentes não devem ser descartadas: o Município mantém ou reconstrói `estoque_reservado` a partir dos registros dessas transações e verifica a disponibilidade real antes de aceitar novas solicitações. O estoque remanescente do período anterior não é acumulado.
+Ao receber os novos estoques após a compensação mensal, o Município substitui integralmente os valores de `estoque_disponivel` pelos valores recebidos do Estado. As reservas associadas a transmições ainda pendentes não devem ser descartadas: o Município mantém ou reconstrói `estoque_reservado` a partir dos registros dessas transmições e verifica a disponibilidade real antes de aceitar novas solicitações. O estoque remanescente do período anterior não é acumulado.
 
 #### 3. Informações da Requisição de Atendimento
 
@@ -581,50 +581,50 @@ Cada linha da massa de testes contém o ID do usuário e o tipo de serviço soli
 
 | Informação | Origem | Finalidade |
 |---|---|---|
-| ID da transação | Gerado a partir do ID global do Município e de um contador sequencial persistente | Identificar exclusivamente o atendimento e impedir duplicação |
+| ID da transmição | Gerado a partir do ID global do Município e de um contador sequencial persistente | Identificar exclusivamente o atendimento e impedir duplicação |
 | ID do Município prestador | Configuração do processo municipal | Identificar o Município que realizou o atendimento por seu ID global |
 | ID do usuário | Arquivo CSV | Identificar o usuário e extrair Estado e Município de origem |
 | Serviço | Arquivo CSV | Identificar consulta (0) ou vacina (1) |
 | CRC32 | Cálculo sobre a mensagem | Permitir a verificação de integridade pelo Estado |
 
-O ID global do Município prestador pode ser identificado pela própria configuração do processo municipal ou informado explicitamente na requisição. O ID do usuário permite obter os identificadores de origem por operações *bitwise*. O identificador de transação é obrigatório para impedir que uma mesma requisição seja contabilizada mais de uma vez.
+O ID global do Município prestador pode ser identificado pela própria configuração do processo municipal ou informado explicitamente na requisição. O ID do usuário permite obter os identificadores de origem por operações *bitwise*. O identificador de transmição é obrigatório para impedir que uma mesma requisição seja contabilizada mais de uma vez.
 
 #### 4. Fila de Atendimentos Pendentes
 
-Quando uma requisição é enviada ao Estado, o Município registra a transação em uma fila local até receber sua confirmação definitiva. A fila contém exclusivamente as transações que ainda estão pendentes. Quando uma transação é concluída ou rejeitada, ela é removida da fila, mas seu registro permanece no histórico de transações.
+Quando uma requisição é enviada ao Estado, o Município registra a transmição em uma fila local até receber sua confirmação definitiva. A fila contém exclusivamente as transmições que ainda estão pendentes. Quando uma transmição é concluída ou rejeitada, ela é removida da fila, mas seu registro permanece no histórico de transmições.
 
-| Ordem de chegada | ID da transação | ID global do Município | ID do usuário | Serviço | Situação |
+| Ordem de chegada | ID da transmição | ID global do Município | ID do usuário | Serviço | Situação |
 |---:|---:|---:|---|---|---|
 | 1 | 1001 | 3 | ID do usuário A | Consulta (0) | Pendente |
 | 2 | 1002 | 7 | ID do usuário B | Vacina (1) | Pendente |
 
-Enquanto a situação for pendente, o atendimento não é descontado do estoque disponível, mas sua unidade permanece contabilizada em `estoque_reservado`. Após a confirmação definitiva do Estado, o contador de estoque disponível é decrementado e a reserva correspondente é liberada. Se a transação for rejeitada, somente a reserva é liberada.
+Enquanto a situação for pendente, o atendimento não é descontado do estoque disponível, mas sua unidade permanece contabilizada em `estoque_reservado`. Após a confirmação definitiva do Estado, o contador de estoque disponível é decrementado e a reserva correspondente é liberada. Se a transmição for rejeitada, somente a reserva é liberada.
 
-A fila possui operações de inserção no final e remoção no início, preservando a ordem de chegada das solicitações pendentes. O identificador da transação permanece associado ao atendimento no histórico mesmo após sua remoção da fila, para que uma repetição da requisição possa ser reconhecida e não gere um novo atendimento.
+A fila possui operações de inserção no final e remoção no início, preservando a ordem de chegada das solicitações pendentes. O identificador da transmição permanece associado ao atendimento no histórico mesmo após sua remoção da fila, para que uma repetição da requisição possa ser reconhecida e não gere um novo atendimento.
 
-#### 5. Histórico de Transações
+#### 5. Histórico de Transmições
 
-O Município mantém um histórico persistente de todas as transações enviadas ao Estado, incluindo as que já foram concluídas ou rejeitadas e removidas da fila de atendimentos pendentes. Esse histórico permite reconhecer retransmissões, consultar o resultado de solicitações anteriores e impedir que uma mesma solicitação seja enviada novamente com um identificador diferente.
+O Município mantém um histórico persistente de todas as transmições enviadas ao Estado, incluindo as que já foram concluídas ou rejeitadas e removidas da fila de atendimentos pendentes. Esse histórico permite reconhecer retransmissões, consultar o resultado de solicitações anteriores e impedir que uma mesma solicitação seja enviada novamente com um identificador diferente.
 
-Cada registro contém, no mínimo, o ID da transação, o ID global do Município, o ID do usuário, o tipo de serviço e a situação da transação. Também pode armazenar o resultado recebido do Estado e informações necessárias para reconstruir as reservas associadas às transações que continuam pendentes.
+Cada registro contém, no mínimo, o ID da transmição, o ID global do Município, o ID do usuário, o tipo de serviço e a situação da transmição. Também pode armazenar o resultado recebido do Estado e informações necessárias para reconstruir as reservas associadas às transmições que continuam pendentes.
 
-| ID da transação | ID global do Município | Serviço | Situação |
+| ID da transmição | ID global do Município | Serviço | Situação |
 |---:|---:|---|---|
 | 1001 | 3 | Consulta (0) | Pendente |
 | 1002 | 7 | Vacina (1) | Concluída |
 | 1003 | 1 | Consulta (0) | Rejeitada |
 
-O histórico pode ser implementado como uma tabela indexada pelo ID da transação ou como um arquivo persistente de registros acompanhado de um índice de consulta pelo identificador. A consulta ao histórico não depende da posição da transação na fila FIFO. Os registros permanecem armazenados mesmo após a conclusão ou rejeição.
+O histórico pode ser implementado como uma tabela indexada pelo ID da transmição ou como um arquivo persistente de registros acompanhado de um índice de consulta pelo identificador. A consulta ao histórico não depende da posição da transmição na fila FIFO. Os registros permanecem armazenados mesmo após a conclusão ou rejeição.
 
 #### 6. Arquivo de Persistência do Município
 
-Cada processo mantém um arquivo binário próprio, identificado pelo ID global do Município, contendo os estoques daquele Município, as reservas, a sequência de transações e os registros necessários à recuperação.
+Cada processo mantém um arquivo binário próprio, identificado pelo ID global do Município, contendo os estoques daquele Município, as reservas, a sequência de transmições e os registros necessários à recuperação.
 
 | Arquivo | Conteúdo |
 |---|---|
-| `municipio_<ID_GLOBAL>.bin` | Estoque disponível de consultas e vacinas, estoque reservado, sequência de transações e histórico dos atendimentos do Município identificado pelo ID global |
+| `municipio_<ID_GLOBAL>.bin` | Estoque disponível de consultas e vacinas, estoque reservado, sequência de transmições e histórico dos atendimentos do Município identificado pelo ID global |
 
-Cada processo acessa exclusivamente o arquivo correspondente ao seu próprio ID global. A sequência utilizada para gerar identificadores de transação deve ser persistida para evitar reutilização de identificadores após reinicializações. As reservas devem permanecer consistentes com as transações ainda pendentes, mesmo após o encerramento inesperado do processo.
+Cada processo acessa exclusivamente o arquivo correspondente ao seu próprio ID global. A sequência utilizada para gerar identificadores de transmição deve ser persistida para evitar reutilização de identificadores após reinicializações. As reservas devem permanecer consistentes com as transmições ainda pendentes, mesmo após o encerramento inesperado do processo.
 
 ---
 
@@ -636,44 +636,44 @@ As mensagens trocadas entre os processos devem possuir campos suficientes para i
 
 | Informação | Conteúdo |
 |---|---|
-| ID da transação | Identificador único do atendimento |
+| ID da transmição | Identificador único do atendimento |
 | ID global do Município prestador | Município que realizou o atendimento |
 | ID do usuário | Identificação completa do usuário |
 | Tipo de serviço | Consulta (0) ou vacina (1) |
 | CRC32 | Verificação de integridade da mensagem |
 
-O Estado extrai o Estado e o ID global do Município de origem do usuário a partir do ID recebido. O Município prestador é identificado pela origem da chamada RPC ou informado explicitamente na requisição. O identificador da transação é utilizado para reconhecer repetições e impedir a contabilização duplicada.
+O Estado extrai o Estado e o ID global do Município de origem do usuário a partir do ID recebido. O Município prestador é identificado pela origem da chamada RPC ou informado explicitamente na requisição. O identificador da transmição é utilizado para reconhecer repetições e impedir a contabilização duplicada.
 
 ### 2. Resposta Inicial da Requisição — Estado para Município (RPC)
 
 | Informação | Conteúdo |
 |---|---|
-| ID da transação | Identificador da requisição recebida |
+| ID da transmição | Identificador da requisição recebida |
 | Situação | Pendente, caso ainda não tenha sido processada |
 | CRC32 | Verificação de integridade da resposta |
 
 O Estado retorna essa resposta imediatamente após validar e registrar persistentemente a requisição. A resposta indica apenas que a solicitação foi recebida; não representa a confirmação definitiva do atendimento.
 
-### 3. Consulta de Situação da Transação — Município para Estado (RPC)
+### 3. Consulta de Situação da Transmição — Município para Estado (RPC)
 
 | Informação | Conteúdo |
 |---|---|
-| ID global do Município solicitante | Município que originou a transação |
-| ID da transação | Transação cuja situação será consultada |
+| ID global do Município solicitante | Município que originou a transmição |
+| ID da transmição | Transmição cuja situação será consultada |
 | CRC32 | Verificação de integridade da mensagem |
 
 O Município utiliza essa operação para consultar o andamento da solicitação sem manter a chamada RPC original bloqueada.
 
-### 4. Resultado da Transação — Estado para Município (RPC)
+### 4. Resultado da Transmição — Estado para Município (RPC)
 
 | Informação | Conteúdo |
 |---|---|
-| ID da transação | Identificador da transação consultada |
+| ID da transmição | Identificador da transmição consultada |
 | Situação definitiva | Processada ou rejeitada |
 | Resultado | Confirmação do atendimento ou motivo da rejeição |
 | CRC32 | Verificação de integridade da resposta |
 
-Quando a transação estiver concluída, o Estado retorna sua situação definitiva. O Município somente decrementa seu contador após receber a indicação de que a transação foi processada.
+Quando a transmição estiver concluída, o Estado retorna sua situação definitiva. O Município somente decrementa seu contador após receber a indicação de que a transmição foi processada.
 
 ### 5. Relatório Mensal — Estado para Federação (Socket)
 
@@ -716,9 +716,9 @@ As confirmações de recebimento mantêm o mesmo princípio de comunicação ent
 |---|---|
 | Estado para Federação | Recebimento da compensação estadual enviada pela Federação |
 | Município para Estado | Recebimento e aplicação dos novos estoques municipais |
-| Município para Estado | Consulta da situação de uma transação de atendimento |
+| Município para Estado | Consulta da situação de uma transmição de atendimento |
 
-A confirmação enviada pelo Estado à Federação não depende da conclusão da distribuição municipal. A Federação acompanha somente o recebimento de sua compensação pelos Estados ativos. O Estado, por sua vez, controla separadamente as confirmações dos seus Municípios e o estado de cada transação de atendimento.
+A confirmação enviada pelo Estado à Federação não depende da conclusão da distribuição municipal. A Federação acompanha somente o recebimento de sua compensação pelos Estados ativos. O Estado, por sua vez, controla separadamente as confirmações dos seus Municípios e o estado de cada transmição de atendimento.
 
 ---
 
@@ -727,12 +727,12 @@ A confirmação enviada pelo Estado à Federação não depende da conclusão da
 - **`federacao/`:** implementação específica do servidor de Federação.
 - **`estado/`:** implementação específica do Estado.
 - **`municipio/`:** implementação específica do processo municipal e sua interface.
-- **`common/socket.c` e `.h`** abrem e conectam os sockets TCP entre Federação e Estado.
-- **`common/mensagens_binarias.c` e `.h`** definem os tipos de mensagem, codificam os campos binários e tratam os quadros TCP e o CRC32.
-- **`common/rpc.c` e `.h`** implementam as chamadas ONC RPC entre Estado e Município.
-- **`common/persistencia_arquivos.c` e `.h`** leem e gravam os arquivos binários usados para retomar a execução.
-- **`common/variaveis_gerais.h`** define os códigos de serviço, as cotas iniciais e a composição dos identificadores de usuários e transações.
-- **`data/`:** persistência dos dados de execução do sistema, incluindo as pilhas, os vetores fixos, as obrigações pendentes, os históricos de transações e os estados das compensações.
+- **`comum/socket.c` e `.h`** abrem e conectam os sockets TCP entre Federação e Estado.
+- **`comum/mensagens_binarias.c` e `.h`** definem os tipos de mensagem, codificam os campos binários e tratam os quadros TCP e o CRC32.
+- **`comum/rpc.c` e `.h`** implementam as chamadas ONC RPC entre Estado e Município.
+- **`comum/persistencia_arquivos.c` e `.h`** leem e gravam os arquivos binários usados para retomar a execução.
+- **`comum/variaveis_gerais.c` e `.h`** reúnem os códigos de serviço, as cotas iniciais, as funções de identificação e a função que prepara os sinais de encerramento.
+- **`data/`:** persistência dos dados de execução do sistema, incluindo as pilhas, os vetores fixos, as obrigações pendentes, os históricos de transmições e os estados das compensações.
 - **`usuarios/`:** arquivos `.csv` que representam os usuários acessando o sistema.
 - **`demo/Makefile`** compila o sistema.
 - **[`demo/execucao_demo.md`](demo/execucao_demo.md)** reúne os comandos de compilação e execução.

@@ -5,24 +5,21 @@
 #include "persistencia_arquivos.h"
 #include "rpc.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <pthread.h>
-#include <poll.h>
-#include <signal.h>
-#include <stdatomic.h>
 #include <unistd.h>
 
-#define MARCA_MUNICIPIO UINT32_C(0x4d554e32)
-#define VERSAO_MUNICIPIO 4u
+#define PRAZO_RPC_MS 5000
+#define INTERVALO_TENTATIVA_MS 1000
+#define INTERVALO_VERIFICAR_ESTADO_MS 100
 
-struct transacao_municipal {
-    uint32_t id_transacao;
+struct transmicao_municipal {
+    uint32_t id_transmicao;
     uint64_t id_usuario;
     uint8_t servico;
     uint8_t situacao;
@@ -30,12 +27,10 @@ struct transacao_municipal {
 };
 
 struct cabecalho_arquivo {
-    uint32_t marca;
-    uint32_t versao;
-    int64_t estoque_disponivel[SERVICE_COUNT];
-    int64_t estoque_reservado[SERVICE_COUNT];
-    uint64_t obrigacoes_pendentes[SERVICE_COUNT];
-    uint32_t sequencia_transacoes;
+    int64_t estoque_disponivel[QUANTIDADE_SERVICOS];
+    int64_t estoque_reservado[QUANTIDADE_SERVICOS];
+    uint64_t obrigacoes_pendentes[QUANTIDADE_SERVICOS];
+    uint32_t sequencia_transmicoes;
     uint64_t ultima_linha_csv;
     uint64_t ultimo_ciclo_aplicado;
     uint64_t quantidade_historico;
@@ -44,7 +39,7 @@ struct cabecalho_arquivo {
 
 struct dados_municipio {
     struct cabecalho_arquivo estado;
-    struct transacao_municipal *historico;
+    struct transmicao_municipal *historico;
     size_t quantidade_historico;
     size_t capacidade_historico;
     uint32_t *fila;
@@ -52,13 +47,15 @@ struct dados_municipio {
     size_t capacidade_fila;
 };
 
-static const char *nome_servico(enum servico servico) {
-    return servico == CONSULTA ? "consulta" : "vacina";
-}
+static struct {
+    struct dados_municipio *dados;
+    const char *caminho;
+    uint16_t municipio;
+} contexto_rpc;
 
 static int reservar_historico(struct dados_municipio *dados) {
     size_t nova_capacidade;
-    struct transacao_municipal *novo;
+    struct transmicao_municipal *novo;
 
     if (dados->quantidade_historico < dados->capacidade_historico)
         return 0;
@@ -97,63 +94,22 @@ static int reservar_fila(struct dados_municipio *dados) {
 static int salvar_dados(const char *caminho, struct dados_municipio *dados) {
     dados->estado.quantidade_historico = dados->quantidade_historico;
     dados->estado.quantidade_fila = dados->quantidade_fila;
-    struct colecao_arquivo colecoes[] = { {&dados->estado.quantidade_historico, sizeof(*dados->historico), dados->historico}, {&dados->estado.quantidade_fila, sizeof(*dados->fila), dados->fila} };
+    struct arquivo colecoes[] = { {&dados->estado.quantidade_historico, sizeof(*dados->historico), dados->historico}, {&dados->estado.quantidade_fila, sizeof(*dados->fila), dados->fila} };
     return salvar_colecoes(caminho, &dados->estado, sizeof(dados->estado), colecoes, 2u);
 }
 
-static int validar_dados_municipais(const struct dados_municipio *dados, uint16_t municipio_global);
-
-static int carregar_dados(const char *caminho, uint16_t municipio_global, struct dados_municipio *dados) {
-    memset(dados, 0, sizeof(*dados));
-    dados->estado.marca = MARCA_MUNICIPIO;
-    dados->estado.versao = VERSAO_MUNICIPIO;
-    struct colecao_arquivo colecoes[] = { {&dados->estado.quantidade_historico, sizeof(*dados->historico), NULL}, {&dados->estado.quantidade_fila, sizeof(*dados->fila), NULL} };
-    int resultado = carregar_colecoes(caminho, &dados->estado, sizeof(dados->estado), colecoes, 2u);
-    if (resultado == 0) {
-        dados->estado.estoque_disponivel[CONSULTA] = INITIAL_MUNICIPALITY_QUOTA;
-        dados->estado.estoque_disponivel[VACINA] = INITIAL_MUNICIPALITY_QUOTA;
-        return salvar_dados(caminho, dados);
-    }
-    if (resultado < 0)
-        return -1;
-    if (dados->estado.sequencia_transacoes != dados->estado.quantidade_historico) {
-        free(colecoes[0].registros);
-        free(colecoes[1].registros);
-        errno = EINVAL;
-        return -1;
-    }
-    dados->quantidade_historico = (size_t)dados->estado.quantidade_historico;
-    dados->quantidade_fila = (size_t)dados->estado.quantidade_fila;
-    dados->capacidade_historico = dados->quantidade_historico;
-    dados->capacidade_fila = dados->quantidade_fila;
-    dados->historico = colecoes[0].registros;
-    dados->fila = colecoes[1].registros;
-    if (validar_dados_municipais(dados, municipio_global) < 0) {
-        int erro = errno;
-        free(dados->historico);
-        free(dados->fila);
-        dados->historico = NULL;
-        dados->fila = NULL;
-        errno = erro;
-        return -1;
-    }
-    return 0;
-}
-
-static void liberar_dados(struct dados_municipio *dados) {
-    free(dados->historico);
-    free(dados->fila);
-    memset(dados, 0, sizeof(*dados));
-}
-
 static char *aparar_espacos(char *texto) {
-    char *fim;
+    char *fim = texto;
 
-    while (isspace((unsigned char)*texto))
-        ++texto;
-    fim = texto + strlen(texto);
-    while (fim > texto && isspace((unsigned char)fim[-1]))
-        --fim;
+    for (char *atual = texto; *atual != '\0'; ++atual) {
+        char caractere = *atual;
+        if (caractere != ' ' && caractere != '\t' && caractere != '\r' && caractere != '\n' && caractere != '\v' && caractere != '\f') {
+            fim = atual + 1;
+        } else if (atual == texto) {
+            ++texto;
+            fim = texto;
+        }
+    }
     *fim = '\0';
     return texto;
 }
@@ -173,36 +129,36 @@ static int interpretar_servico(char *texto, enum servico *servico) {
 }
 
 static int validar_id_usuario(uint64_t id_usuario) {
-    uint8_t estado_origem = user_state_id(id_usuario);
-    uint16_t municipio_origem = user_municipality_id(id_usuario);
+    uint8_t estado_origem = estado_usuario(id_usuario);
+    uint16_t municipio_origem = municipio_usuario(id_usuario);
 
-    return municipio_origem < MAX_MUNICIPALITIES && municipio_origem / MUNICIPALITIES_PER_STATE == estado_origem;
+    return municipio_origem < LIMITE_MUNICIPIOS && municipio_origem / MUNICIPIOS_POR_ESTADO == estado_origem;
 }
 
-static int validar_dados_municipais(const struct dados_municipio *dados, uint16_t municipio_global) {
-    int64_t reservas[SERVICE_COUNT] = {0};
+static int validar_dados_municipais(const struct dados_municipio *dados, uint16_t municipio_id_global) {
+    int64_t reservas[QUANTIDADE_SERVICOS] = {0};
     size_t indice_fila = 0u;
 
-    if (municipio_global >= MAX_MUNICIPALITIES || dados->estado.sequencia_transacoes > TRANSACTION_SEQUENCE_MASK || dados->estado.sequencia_transacoes != dados->quantidade_historico || dados->estado.estoque_disponivel[CONSULTA] < 0 || dados->estado.estoque_disponivel[VACINA] < 0 || dados->estado.estoque_reservado[CONSULTA] < 0 || dados->estado.estoque_reservado[VACINA] < 0) {
+    if (municipio_id_global >= LIMITE_MUNICIPIOS || dados->estado.sequencia_transmicoes > MASCARA_SEQUENCIA_TRANSMICAO || dados->estado.sequencia_transmicoes != dados->quantidade_historico || dados->estado.estoque_disponivel[CONSULTA] < 0 || dados->estado.estoque_disponivel[VACINA] < 0 || dados->estado.estoque_reservado[CONSULTA] < 0 || dados->estado.estoque_reservado[VACINA] < 0) {
         errno = EINVAL;
         return -1;
     }
 
     for (size_t indice = 0; indice < dados->quantidade_historico; ++indice) {
-        const struct transacao_municipal *transacao = &dados->historico[indice];
+        const struct transmicao_municipal *transmicao = &dados->historico[indice];
         uint32_t sequencia = (uint32_t)indice + 1u;
 
-        if (transacao->id_transacao != make_transaction_id(municipio_global, sequencia) || transacao->servico >= SERVICE_COUNT || transacao->situacao > TRANSACAO_REJEITADA || !validar_id_usuario(transacao->id_usuario)) {
+        if (transmicao->id_transmicao != criar_id_transmicao(municipio_id_global, sequencia) || transmicao->servico >= QUANTIDADE_SERVICOS || transmicao->situacao > TRANSMICAO_REJEITADA || !validar_id_usuario(transmicao->id_usuario)) {
             errno = EINVAL;
             return -1;
         }
-        if (transacao->situacao != TRANSACAO_PENDENTE)
+        if (transmicao->situacao != TRANSMICAO_PENDENTE)
             continue;
-        if (indice_fila >= dados->quantidade_fila || dados->fila[indice_fila] != transacao->id_transacao || reservas[transacao->servico] == INT64_MAX) {
+        if (indice_fila >= dados->quantidade_fila || dados->fila[indice_fila] != transmicao->id_transmicao || reservas[transmicao->servico] == INT64_MAX) {
             errno = EINVAL;
             return -1;
         }
-        ++reservas[transacao->servico];
+        ++reservas[transmicao->servico];
         ++indice_fila;
     }
 
@@ -213,57 +169,78 @@ static int validar_dados_municipais(const struct dados_municipio *dados, uint16_
     return 0;
 }
 
-static struct transacao_municipal *localizar_transacao(struct dados_municipio *dados, uint32_t id_transacao) {
-    uint32_t sequencia = transaction_sequence(id_transacao);
-    if (sequencia > 0u && sequencia <= dados->quantidade_historico && dados->historico[sequencia - 1u].id_transacao == id_transacao)
-        return &dados->historico[sequencia - 1u];
-    return NULL;
-}
-
-static pthread_mutex_t mutex_dados = PTHREAD_MUTEX_INITIALIZER;
-static atomic_int encerrando;
-static struct {
-    struct dados_municipio *dados;
-    const char *caminho;
-    uint16_t municipio;
-    pid_t pid_estado;
-} contexto_rpc;
-
-static void solicitar_encerramento(int sinal) {
-    (void)sinal;
-    encerrando = 1;
-}
-
-static int enviar_requisicao(uint8_t codigo_estado, const struct transacao_municipal *transacao, uint16_t municipio_global) {
-    uint8_t corpo[15], resposta[7];
-    write_u32(corpo, transacao->id_transacao);
-    write_u64(corpo + 4, transacao->id_usuario);
-    corpo[12] = transacao->servico;
-    write_u16(corpo + 13, municipio_global);
-    if (rpc_chamar(RPC_PROGRAMA_ESTADO(codigo_estado), MSG_MUNI_SERVICE, corpo, sizeof(corpo), resposta, sizeof(resposta), 5u) < 0)
+static int carregar_dados(const char *caminho, uint16_t municipio_id_global, struct dados_municipio *dados) {
+    memset(dados, 0, sizeof(*dados));
+    struct arquivo colecoes[] = { {&dados->estado.quantidade_historico, sizeof(*dados->historico), NULL}, {&dados->estado.quantidade_fila, sizeof(*dados->fila), NULL} };
+    int resultado = carregar_colecoes(caminho, &dados->estado, sizeof(dados->estado), 0, colecoes, 2u);
+    if (resultado == 0) {
+        dados->estado.estoque_disponivel[CONSULTA] = COTA_INICIAL_MUNICIPIO;
+        dados->estado.estoque_disponivel[VACINA] = COTA_INICIAL_MUNICIPIO;
+        return salvar_dados(caminho, dados);
+    }
+    if (resultado < 0)
         return -1;
-    if (read_u32(resposta) != transacao->id_transacao || resposta[4] > TRANSACAO_REJEITADA) {
-        errno = EPROTO;
+    if (dados->estado.sequencia_transmicoes != dados->estado.quantidade_historico) {
+        free(colecoes[0].registros);
+        free(colecoes[1].registros);
+        errno = EINVAL;
+        return -1;
+    }
+    dados->quantidade_historico = (size_t)dados->estado.quantidade_historico;
+    dados->quantidade_fila = (size_t)dados->estado.quantidade_fila;
+    dados->capacidade_historico = dados->quantidade_historico;
+    dados->capacidade_fila = dados->quantidade_fila;
+    dados->historico = colecoes[0].registros;
+    dados->fila = colecoes[1].registros;
+    if (validar_dados_municipais(dados, municipio_id_global) < 0) {
+        int erro = errno;
+        free(dados->historico);
+        free(dados->fila);
+        dados->historico = NULL;
+        dados->fila = NULL;
+        errno = erro;
         return -1;
     }
     return 0;
 }
 
-static int aplicar_estoques(uint16_t municipio_global, const struct frame *requisicao, struct dados_municipio *dados, const char *caminho_estoque, uint8_t confirmacao[11]) {
+static void liberar_dados(struct dados_municipio *dados) {
+    free(dados->historico);
+    free(dados->fila);
+    memset(dados, 0, sizeof(*dados));
+}
+
+static struct transmicao_municipal *localizar_transmicao(struct dados_municipio *dados, uint32_t id_transmicao) {
+    uint32_t sequencia = id_transmicao & MASCARA_SEQUENCIA_TRANSMICAO;
+    if (sequencia > 0u && sequencia <= dados->quantidade_historico && dados->historico[sequencia - 1u].id_transmicao == id_transmicao)
+        return &dados->historico[sequencia - 1u];
+    return NULL;
+}
+
+static int enviar_requisicao(int cliente, uint32_t id_chamada, uint32_t programa_estado, const struct transmicao_municipal *transmicao, uint16_t municipio_id_global) {
+    uint8_t corpo[15];
+    escrever_u32(corpo, transmicao->id_transmicao);
+    escrever_u64(corpo + 4, transmicao->id_usuario);
+    corpo[12] = transmicao->servico;
+    escrever_u16(corpo + 13, municipio_id_global);
+    return rpc_enviar(cliente, id_chamada, programa_estado, MSG_PEDIDO_MUNICIPAL, corpo, sizeof(corpo));
+}
+
+static int aplicar_estoques(uint16_t municipio_id_global, const struct quadro *requisicao, struct dados_municipio *dados, const char *caminho_estoque, uint8_t confirmacao[11]) {
     uint64_t id_ciclo;
     uint64_t estoque_consultas;
     uint64_t estoque_vacinas;
     uint16_t municipio_recebedor;
 
-    if (requisicao->length != 42u) {
+    if (requisicao->tamanho != 42u) {
         errno = EPROTO;
         return -1;
     }
-    municipio_recebedor = read_u16(requisicao->body);
-    id_ciclo = read_u64(requisicao->body + 34);
-    estoque_consultas = read_u64(requisicao->body + 2);
-    estoque_vacinas = read_u64(requisicao->body + 10);
-    if (municipio_recebedor != municipio_global || id_ciclo == 0u || id_ciclo < dados->estado.ultimo_ciclo_aplicado || estoque_consultas > INT64_MAX || estoque_vacinas > INT64_MAX) {
+    municipio_recebedor = ler_u16(requisicao->corpo);
+    id_ciclo = ler_u64(requisicao->corpo + 34);
+    estoque_consultas = ler_u64(requisicao->corpo + 2);
+    estoque_vacinas = ler_u64(requisicao->corpo + 10);
+    if (municipio_recebedor != municipio_id_global || id_ciclo == 0u || id_ciclo < dados->estado.ultimo_ciclo_aplicado || estoque_consultas > INT64_MAX || estoque_vacinas > INT64_MAX) {
         errno = EPROTO;
         return -1;
     }
@@ -271,95 +248,63 @@ static int aplicar_estoques(uint16_t municipio_global, const struct frame *requi
         struct cabecalho_arquivo anterior = dados->estado;
         dados->estado.estoque_disponivel[CONSULTA] = (int64_t)estoque_consultas;
         dados->estado.estoque_disponivel[VACINA] = (int64_t)estoque_vacinas;
-        dados->estado.obrigacoes_pendentes[CONSULTA] = read_u64(requisicao->body + 18);
-        dados->estado.obrigacoes_pendentes[VACINA] = read_u64(requisicao->body + 26);
+        dados->estado.obrigacoes_pendentes[CONSULTA] = ler_u64(requisicao->corpo + 18);
+        dados->estado.obrigacoes_pendentes[VACINA] = ler_u64(requisicao->corpo + 26);
         dados->estado.ultimo_ciclo_aplicado = id_ciclo;
         if (salvar_dados(caminho_estoque, dados) < 0) {
             dados->estado = anterior;
             return -1;
         }
-        printf("[Município %u] estoques atualizados: %" PRId64 " consultas, %" PRId64 " vacinas.\n", municipio_global, dados->estado.estoque_disponivel[CONSULTA], dados->estado.estoque_disponivel[VACINA]);
+        printf("[Município %u] estoques atualizados: %" PRId64 " consultas, %" PRId64 " vacinas.\n", municipio_id_global, dados->estado.estoque_disponivel[CONSULTA], dados->estado.estoque_disponivel[VACINA]);
         fflush(stdout);
     }
-    write_u16(confirmacao, municipio_global);
+    escrever_u16(confirmacao, municipio_id_global);
     confirmacao[2] = 1u;
-    write_u64(confirmacao + 3, id_ciclo);
+    escrever_u64(confirmacao + 3, id_ciclo);
     return 0;
 }
 
 static int atender_rpc_municipio(uint32_t procedimento, const uint8_t *pedido, uint32_t tamanho, uint8_t *resposta, uint32_t *tamanho_resposta) {
-    struct frame mensagem = {(uint8_t)procedimento, tamanho, (uint8_t *)pedido};
-    int resultado;
-    if (procedimento != MSG_STATE_MUNI_ALLOCATION)
+    struct quadro mensagem = {(uint8_t)procedimento, tamanho, (uint8_t *)pedido};
+    if (procedimento != MSG_REPOSICAO_MUNICIPAL)
         return -1;
-    pthread_mutex_lock(&mutex_dados);
-    resultado = aplicar_estoques(contexto_rpc.municipio, &mensagem, contexto_rpc.dados, contexto_rpc.caminho, resposta);
-    pthread_mutex_unlock(&mutex_dados);
     *tamanho_resposta = 11u;
-    return resultado;
+    return aplicar_estoques(contexto_rpc.municipio, &mensagem, contexto_rpc.dados, contexto_rpc.caminho, resposta);
 }
 
-static void *servir_rpc(void *argumento) {
-    (void)argumento;
-    while (!encerrando) {
-        if (getppid() != contexto_rpc.pid_estado) {
-            encerrando = 1;
-            break;
-        }
-        struct pollfd evento = {rpc_descritor(), POLLIN, 0};
-        int resultado = poll(&evento, 1u, 100);
-        if (resultado > 0 && (evento.revents & POLLIN) != 0)
-            rpc_atender();
-        else if (resultado < 0 && errno != EINTR) {
-            perror("Falha no poll do servidor RPC municipal");
-            encerrando = 1;
-            break;
-        }
-    }
-    return NULL;
+static int consultar_transmicao(int cliente, uint32_t id_chamada, uint32_t programa_estado, uint32_t id_transmicao, uint16_t municipio_id_global) {
+    uint8_t corpo[6];
+    escrever_u32(corpo, id_transmicao);
+    escrever_u16(corpo + 4, municipio_id_global);
+    return rpc_enviar(cliente, id_chamada, programa_estado, MSG_CONSULTA_TRANSMICAO, corpo, sizeof(corpo));
 }
 
-static int receber_resposta_transacao(uint8_t codigo_estado, uint32_t id_transacao, uint8_t *situacao, uint16_t *motivo_rejeicao, uint16_t municipio_global) {
-    uint8_t corpo[6], resposta[7];
-    write_u32(corpo, id_transacao);
-    write_u16(corpo + 4, municipio_global);
-    if (rpc_chamar(RPC_PROGRAMA_ESTADO(codigo_estado), MSG_MUNI_STATUS_REQUEST, corpo, sizeof(corpo), resposta, sizeof(resposta), 5u) < 0)
-        return -1;
-    if (read_u32(resposta) != id_transacao || resposta[4] > TRANSACAO_REJEITADA) {
-        errno = EPROTO;
-        return -1;
-    }
-    *situacao = resposta[4];
-    *motivo_rejeicao = read_u16(resposta + 5);
-    return 0;
-}
+static int concluir_transmicao(struct dados_municipio *dados, uint32_t id_transmicao, uint8_t situacao, uint16_t motivo_rejeicao, const char *caminho_estoque) {
+    struct transmicao_municipal *transmicao = localizar_transmicao(dados, id_transmicao);
 
-static int concluir_transacao(struct dados_municipio *dados, uint32_t id_transacao, uint8_t situacao, uint16_t motivo_rejeicao, const char *caminho_estoque) {
-    struct transacao_municipal *transacao = localizar_transacao(dados, id_transacao);
-
-    if (transacao == NULL || transacao->situacao != TRANSACAO_PENDENTE)
+    if (transmicao == NULL || transmicao->situacao != TRANSMICAO_PENDENTE)
         return 0;
-    if (situacao == TRANSACAO_PENDENTE)
+    if (situacao == TRANSMICAO_PENDENTE)
         return 0;
-    if (transacao->servico >= SERVICE_COUNT || dados->estado.estoque_reservado[transacao->servico] <= 0) {
+    if (transmicao->servico >= QUANTIDADE_SERVICOS || dados->estado.estoque_reservado[transmicao->servico] <= 0) {
         errno = EINVAL;
         return -1;
     }
-    if (dados->quantidade_fila == 0u || dados->fila[0] != id_transacao) {
+    if (dados->quantidade_fila == 0u || dados->fila[0] != id_transmicao) {
         errno = EINVAL;
         return -1;
     }
-    if (situacao == TRANSACAO_CONCLUIDA)
-        --dados->estado.estoque_disponivel[transacao->servico];
-    --dados->estado.estoque_reservado[transacao->servico];
-    transacao->situacao = situacao;
-    transacao->motivo_rejeicao = motivo_rejeicao;
+    if (situacao == TRANSMICAO_CONCLUIDA)
+        --dados->estado.estoque_disponivel[transmicao->servico];
+    --dados->estado.estoque_reservado[transmicao->servico];
+    transmicao->situacao = situacao;
+    transmicao->motivo_rejeicao = motivo_rejeicao;
     memmove(dados->fila, dados->fila + 1u, (dados->quantidade_fila - 1u) * sizeof(*dados->fila));
     --dados->quantidade_fila;
     return salvar_dados(caminho_estoque, dados);
 }
 
-static int interpretar_linha_csv(char *linha, uint16_t municipio_global, uint64_t numero_linha, uint64_t *id_usuario, enum servico *servico) {
+static int interpretar_linha_csv(char *linha, uint16_t municipio_id_global, uint64_t numero_linha, uint64_t *id_usuario, enum servico *servico) {
     char *separador;
     char *texto_id;
     char *fim_id;
@@ -371,14 +316,14 @@ static int interpretar_linha_csv(char *linha, uint16_t municipio_global, uint64_
         return 0;
     separador = strchr(texto_id, ',');
     if (separador == NULL) {
-        fprintf(stderr, "[Município %u] CSV linha %" PRIu64 " sem vírgula.\n", municipio_global, numero_linha);
+        fprintf(stderr, "[Município %u] CSV linha %" PRIu64 " sem vírgula.\n", municipio_id_global, numero_linha);
         return 0;
     }
     *separador = '\0';
     texto_id = aparar_espacos(texto_id);
     texto_servico = aparar_espacos(separador + 1);
     if (strchr(texto_servico, ',') != NULL) {
-        fprintf(stderr, "[Município %u] CSV linha %" PRIu64 " possui colunas extras.\n", municipio_global, numero_linha);
+        fprintf(stderr, "[Município %u] CSV linha %" PRIu64 " possui colunas extras.\n", municipio_id_global, numero_linha);
         return 0;
     }
     if (strcmp(texto_id, "user_id") == 0)
@@ -386,46 +331,46 @@ static int interpretar_linha_csv(char *linha, uint16_t municipio_global, uint64_
     errno = 0;
     id_convertido = strtoull(texto_id, &fim_id, 10);
     if (errno == ERANGE || texto_id[0] == '-' || texto_id[0] == '\0' || *fim_id != '\0' || interpretar_servico(texto_servico, servico) < 0 || !validar_id_usuario((uint64_t)id_convertido)) {
-        fprintf(stderr, "[Município %u] CSV linha %" PRIu64 " inválida.\n", municipio_global, numero_linha);
+        fprintf(stderr, "[Município %u] CSV linha %" PRIu64 " inválida.\n", municipio_id_global, numero_linha);
         return 0;
     }
     *id_usuario = (uint64_t)id_convertido;
     return 1;
 }
 
-static int reservar_atendimento(struct dados_municipio *dados, uint16_t municipio_global, uint64_t id_usuario, enum servico servico) {
-    struct transacao_municipal transacao;
+static int reservar_atendimento(struct dados_municipio *dados, uint16_t municipio_id_global, uint64_t id_usuario, enum servico servico) {
+    struct transmicao_municipal transmicao;
 
-    if (dados->estado.sequencia_transacoes == TRANSACTION_SEQUENCE_MASK) {
+    if (dados->estado.sequencia_transmicoes == MASCARA_SEQUENCIA_TRANSMICAO) {
         errno = EOVERFLOW;
         return -1;
     }
     if (reservar_historico(dados) < 0 || reservar_fila(dados) < 0)
         return -1;
-    ++dados->estado.sequencia_transacoes;
-    transacao.id_transacao = make_transaction_id(municipio_global, dados->estado.sequencia_transacoes);
-    transacao.id_usuario = id_usuario;
-    transacao.servico = (uint8_t)servico;
-    transacao.situacao = TRANSACAO_PENDENTE;
-    transacao.motivo_rejeicao = 0u;
-    dados->historico[dados->quantidade_historico++] = transacao;
-    dados->fila[dados->quantidade_fila++] = transacao.id_transacao;
+    ++dados->estado.sequencia_transmicoes;
+    transmicao.id_transmicao = criar_id_transmicao(municipio_id_global, dados->estado.sequencia_transmicoes);
+    transmicao.id_usuario = id_usuario;
+    transmicao.servico = (uint8_t)servico;
+    transmicao.situacao = TRANSMICAO_PENDENTE;
+    transmicao.motivo_rejeicao = 0u;
+    dados->historico[dados->quantidade_historico++] = transmicao;
+    dados->fila[dados->quantidade_fila++] = transmicao.id_transmicao;
     ++dados->estado.estoque_reservado[servico];
     return 0;
 }
 
-static int processar_linha_csv(uint8_t codigo_estado, uint16_t municipio_global, struct dados_municipio *dados, const char *caminho_estoque, char *linha, uint64_t numero_linha) {
+static int processar_linha_csv(uint8_t codigo_estado, uint16_t municipio_id_global, struct dados_municipio *dados, const char *caminho_estoque, char *linha, uint64_t numero_linha) {
     uint64_t id_usuario;
     enum servico servico;
     int linha_valida;
 
     if (numero_linha <= dados->estado.ultima_linha_csv)
         return 0;
-    linha_valida = interpretar_linha_csv(linha, municipio_global, numero_linha, &id_usuario, &servico);
+    linha_valida = interpretar_linha_csv(linha, municipio_id_global, numero_linha, &id_usuario, &servico);
     if (linha_valida) {
         if (dados->estado.estoque_disponivel[servico] - dados->estado.estoque_reservado[servico] <= 0) {
-            printf("[Estado %u, município %u] %s indisponível para o usuário %" PRIu64 ".\n", codigo_estado, municipio_global, nome_servico(servico), id_usuario);
-        } else if (reservar_atendimento(dados, municipio_global, id_usuario, servico) < 0) {
+            printf("[Estado %u, município %u] %s indisponível para o usuário %" PRIu64 ".\n", codigo_estado, municipio_id_global, servico == CONSULTA ? "consulta" : "vacina", id_usuario);
+        } else if (reservar_atendimento(dados, municipio_id_global, id_usuario, servico) < 0) {
             return -1;
         }
     }
@@ -433,11 +378,11 @@ static int processar_linha_csv(uint8_t codigo_estado, uint16_t municipio_global,
     if (salvar_dados(caminho_estoque, dados) < 0)
         return -1;
     if (linha_valida)
-        printf("[Município %u] usuário %" PRIu64 ", Estado de origem %u, município de origem %u.\n", municipio_global, id_usuario, user_state_id(id_usuario), user_municipality_id(id_usuario));
+        printf("[Município %u] usuário %" PRIu64 ", Estado de origem %u, município de origem %u.\n", municipio_id_global, id_usuario, estado_usuario(id_usuario), municipio_usuario(id_usuario));
     return 0;
 }
 
-static int consumir_csv(uint8_t codigo_estado, uint16_t municipio_global, struct dados_municipio *dados, const char *caminho_csv, const char *caminho_estoque) {
+static int consumir_csv(uint8_t codigo_estado, uint16_t municipio_id_global, struct dados_municipio *dados, const char *caminho_csv, const char *caminho_estoque) {
     FILE *arquivo;
     char *linha = NULL;
     size_t capacidade = 0u;
@@ -449,7 +394,7 @@ static int consumir_csv(uint8_t codigo_estado, uint16_t municipio_global, struct
         return errno == ENOENT ? 0 : -1;
     while ((tamanho = getline(&linha, &capacidade, arquivo)) >= 0) {
         ++numero_linha;
-        if (processar_linha_csv(codigo_estado, municipio_global, dados, caminho_estoque, linha, numero_linha) < 0) {
+        if (processar_linha_csv(codigo_estado, municipio_id_global, dados, caminho_estoque, linha, numero_linha) < 0) {
             free(linha);
             fclose(arquivo);
             return -1;
@@ -465,65 +410,97 @@ static int consumir_csv(uint8_t codigo_estado, uint16_t municipio_global, struct
     return 0;
 }
 
-static int reenviar_pendentes(uint8_t codigo_estado, uint16_t municipio_global, struct dados_municipio *dados) {
-    size_t indice;
+static int64_t tempo_ms(void) {
+    struct timespec agora;
+    if (clock_gettime(CLOCK_MONOTONIC, &agora) < 0)
+        return -1;
+    return (int64_t)agora.tv_sec * 1000 + agora.tv_nsec / 1000000;
+}
 
-    for (indice = 0; indice < dados->quantidade_fila; ++indice) {
-        struct transacao_municipal *transacao = localizar_transacao(dados, dados->fila[indice]);
-        if (transacao == NULL) {
-            errno = EINVAL;
+static int processar_eventos(int cliente, int sinais, uint32_t programa_estado, pid_t pid_estado, uint16_t municipio_id_global, struct dados_municipio *dados, const char *caminho_estoque) {
+    const size_t total_envios = dados->quantidade_fila;
+    size_t enviados = 0u;
+    uint32_t id_chamada = (uint32_t)getpid();
+    uint32_t id_transmicao = 0u;
+    int64_t proximo_evento = 0;
+    int aguardando = 0;
+
+    while (getppid() == pid_estado) {
+        int64_t agora = tempo_ms();
+        int espera = INTERVALO_VERIFICAR_ESTADO_MS;
+        int enviando = enviados < total_envios;
+        if (agora < 0)
+            return -1;
+        if (dados->quantidade_fila > 0u && agora >= proximo_evento) {
+            if (aguardando) {
+                aguardando = 0;
+                proximo_evento = agora + INTERVALO_TENTATIVA_MS;
+            } else {
+                id_transmicao = dados->fila[enviando ? enviados : 0u];
+                struct transmicao_municipal *transmicao = localizar_transmicao(dados, id_transmicao);
+                if (transmicao == NULL) {
+                    errno = EINVAL;
+                    return -1;
+                }
+                ++id_chamada;
+                int resultado = enviando ? enviar_requisicao(cliente, id_chamada, programa_estado, transmicao, municipio_id_global) : consultar_transmicao(cliente, id_chamada, programa_estado, id_transmicao, municipio_id_global);
+                aguardando = resultado == 0;
+                proximo_evento = agora + (aguardando ? PRAZO_RPC_MS : INTERVALO_TENTATIVA_MS);
+            }
+        }
+        if (dados->quantidade_fila > 0u && proximo_evento - agora < espera)
+            espera = (int)(proximo_evento - agora);
+        struct pollfd eventos[] = { {sinais, POLLIN, 0}, {rpc_descritor(), POLLIN, 0}, {aguardando ? cliente : -1, POLLIN, 0} };
+        int prontos = poll(eventos, 3u, espera);
+        if (prontos < 0 && errno != EINTR)
+            return -1;
+        if (prontos <= 0)
+            continue;
+        if ((eventos[0].revents & POLLIN) != 0)
+            return 0;
+        if ((eventos[1].revents & POLLIN) != 0)
+            rpc_atender();
+        if ((eventos[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 || (eventos[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 || (eventos[2].revents & POLLNVAL) != 0) {
+            errno = EIO;
             return -1;
         }
-        while (!encerrando && enviar_requisicao(codigo_estado, transacao, municipio_global) < 0) {
-            struct timespec espera = {1, 0};
-            (void)nanosleep(&espera, NULL);
-        }
-    }
-    return 0;
-}
-
-static int acompanhar_pendentes(uint8_t codigo_estado, uint16_t municipio_global, struct dados_municipio *dados, const char *caminho_estoque) {
-    while (!encerrando && dados->quantidade_fila > 0u) {
-        uint32_t id_transacao = dados->fila[0];
-        uint8_t situacao = TRANSACAO_PENDENTE;
-        uint16_t motivo_rejeicao = 0u;
-        if (receber_resposta_transacao(codigo_estado, id_transacao, &situacao, &motivo_rejeicao, municipio_global) < 0) {
-            struct timespec espera = {1, 0};
-            (void)nanosleep(&espera, NULL);
+        if (eventos[2].revents == 0)
             continue;
-        }
-        if (situacao != TRANSACAO_PENDENTE) {
-            int resultado;
-            pthread_mutex_lock(&mutex_dados);
-            resultado = concluir_transacao(dados, id_transacao, situacao, motivo_rejeicao, caminho_estoque);
-            pthread_mutex_unlock(&mutex_dados);
-            if (resultado < 0)
+        uint8_t resposta[7];
+        int recebido = rpc_receber(cliente, id_chamada, resposta, sizeof(resposta));
+        if (recebido == 0)
+            continue;
+        aguardando = 0;
+        proximo_evento = agora + INTERVALO_TENTATIVA_MS;
+        if (recebido < 0 || ler_u32(resposta) != id_transmicao || resposta[4] > TRANSMICAO_REJEITADA)
+            continue;
+        if (enviando) {
+            ++enviados;
+            proximo_evento = 0;
+        } else if (resposta[4] != TRANSMICAO_PENDENTE) {
+            if (concluir_transmicao(dados, id_transmicao, resposta[4], ler_u16(resposta + 5), caminho_estoque) < 0)
                 return -1;
-            continue;
+            proximo_evento = 0;
         }
-        if (dados->quantidade_fila == 0u)
-            break;
-        struct timespec espera = {1, 0};
-        while (nanosleep(&espera, &espera) < 0 && errno == EINTR)
-            ;
     }
     return 0;
 }
 
-int executar_municipio(int canal_pronto, uint8_t codigo_estado, uint16_t codigo_municipio, pid_t pid_estado, const char *caminho_csv, const char *caminho_estoque) {
+int executar_municipio(int canal_pronto, uint8_t codigo_estado, uint16_t porta_rpc_estado, uint16_t codigo_municipio, pid_t pid_estado, const char *caminho_csv, const char *caminho_estoque) {
     struct dados_municipio dados;
-    struct sigaction acao = {0};
-    pthread_t thread_rpc;
     uint8_t pronto = 1u;
-    int resultado;
+    int resultado = -1;
 
-    acao.sa_handler = solicitar_encerramento;
-    sigemptyset(&acao.sa_mask);
-    (void)sigaction(SIGTERM, &acao, NULL);
-    (void)sigaction(SIGINT, &acao, NULL);
+    int sinais = abrir_sinais_encerramento();
+    if (sinais < 0) {
+        perror("Não foi possível monitorar os sinais do Município");
+        close(canal_pronto);
+        return 1;
+    }
     if (carregar_dados(caminho_estoque, codigo_municipio, &dados) < 0) {
         perror("Não foi possível carregar os dados municipais");
         close(canal_pronto);
+        close(sinais);
         return 1;
     }
     printf("[Município %u] estoque inicial: %" PRId64 " consultas, %" PRId64 " vacinas.\n", codigo_municipio, dados.estado.estoque_disponivel[CONSULTA], dados.estado.estoque_disponivel[VACINA]);
@@ -531,44 +508,29 @@ int executar_municipio(int canal_pronto, uint8_t codigo_estado, uint16_t codigo_
     contexto_rpc.dados = &dados;
     contexto_rpc.caminho = caminho_estoque;
     contexto_rpc.municipio = codigo_municipio;
-    contexto_rpc.pid_estado = pid_estado;
     if (rpc_iniciar(RPC_PROGRAMA_MUNICIPIO(codigo_municipio), atender_rpc_municipio) < 0) {
         perror("Não foi possível registrar RPC municipal; verifique o rpcbind");
         close(canal_pronto);
+        close(sinais);
         liberar_dados(&dados);
         return 1;
     }
-    resultado = pthread_create(&thread_rpc, NULL, servir_rpc, NULL);
-    if (resultado != 0) {
-        errno = resultado;
-        perror("Não foi possível iniciar o atendimento RPC municipal");
-        close(canal_pronto);
-        rpc_encerrar();
-        liberar_dados(&dados);
-        return 1;
-    }
-    if (write(canal_pronto, &pronto, 1u) != 1)
-        encerrando = 1;
+    int cliente = rpc_abrir_cliente(porta_rpc_estado);
+    if (cliente >= 0 && write(canal_pronto, &pronto, 1u) == 1)
+        resultado = 0;
+    if (resultado < 0)
+        perror("Não foi possível iniciar o cliente RPC municipal");
     close(canal_pronto);
-    pthread_mutex_lock(&mutex_dados);
-    resultado = consumir_csv(codigo_estado, codigo_municipio, &dados, caminho_csv, caminho_estoque);
-    pthread_mutex_unlock(&mutex_dados);
-    if (resultado == 0)
-        resultado = reenviar_pendentes(codigo_estado, codigo_municipio, &dados);
-    if (resultado == 0)
-        resultado = acompanhar_pendentes(codigo_estado, codigo_municipio, &dados, caminho_estoque);
     if (resultado == 0) {
-        while (!encerrando) {
-            struct timespec espera = {1, 0};
-            while (nanosleep(&espera, &espera) < 0 && errno == EINTR && !encerrando)
-                ;
-        }
+        resultado = consumir_csv(codigo_estado, codigo_municipio, &dados, caminho_csv, caminho_estoque);
+        if (resultado == 0)
+            resultado = processar_eventos(cliente, sinais, RPC_PROGRAMA_ESTADO(codigo_estado), pid_estado, codigo_municipio, &dados, caminho_estoque);
+        if (resultado < 0)
+            perror("Falha no processamento municipal");
     }
-    if (resultado < 0) {
-        perror("Falha no processamento RPC municipal");
-        encerrando = 1;
-    }
-    (void)pthread_join(thread_rpc, NULL);
+    if (cliente >= 0)
+        close(cliente);
+    close(sinais);
     rpc_encerrar();
     liberar_dados(&dados);
     return resultado < 0 ? 1 : 0;

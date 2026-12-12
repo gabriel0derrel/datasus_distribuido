@@ -1,7 +1,7 @@
 ROOT := ..
 SHELL := /bin/bash
 CC ?= cc
-CPPFLAGS += -D_POSIX_C_SOURCE=200809L -I$(ROOT)/common -I$(ROOT)/municipio
+CPPFLAGS += -D_POSIX_C_SOURCE=200809L -I$(ROOT)/comum -I$(ROOT)/municipio
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Wpedantic
 RPC_CFLAGS ?= $(shell pkg-config --cflags libtirpc)
 RPC_LIBS ?= $(shell pkg-config --libs libtirpc)
@@ -9,27 +9,27 @@ LDFLAGS ?=
 
 BUILD_DIR := build
 OBJ_DIR := $(BUILD_DIR)/obj
-COMMON_SRC := common/mensagens_binarias.c common/socket.c common/persistencia_arquivos.c
-COMMON_OBJ := $(COMMON_SRC:%.c=$(OBJ_DIR)/%.o)
+FONTES_COMUNS := comum/mensagens_binarias.c comum/socket.c comum/persistencia_arquivos.c comum/variaveis_gerais.c
+OBJETOS_COMUNS := $(FONTES_COMUNS:%.c=$(OBJ_DIR)/%.o)
 
 .PHONY: all federacao estado-0 estado-1 logs reset clean
 
 all: $(BUILD_DIR)/federacao $(BUILD_DIR)/estado
 
-$(BUILD_DIR)/federacao: $(COMMON_OBJ) $(OBJ_DIR)/federacao/federacao.o
+$(BUILD_DIR)/federacao: $(OBJETOS_COMUNS) $(OBJ_DIR)/federacao/federacao.o
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) -o $@ $^
 
-$(BUILD_DIR)/estado: $(COMMON_OBJ) $(OBJ_DIR)/estado/estado.o \
-		$(OBJ_DIR)/municipio/municipio.o $(OBJ_DIR)/common/rpc.o
+$(BUILD_DIR)/estado: $(OBJETOS_COMUNS) $(OBJ_DIR)/estado/estado.o \
+		$(OBJ_DIR)/municipio/municipio.o $(OBJ_DIR)/comum/rpc.o
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -o $@ $^ $(RPC_LIBS) -pthread
+	$(CC) $(LDFLAGS) -o $@ $^ $(RPC_LIBS)
 
-$(OBJ_DIR)/common/rpc.o: CPPFLAGS += $(RPC_CFLAGS)
+$(OBJ_DIR)/comum/rpc.o: CPPFLAGS += $(RPC_CFLAGS)
 
 $(OBJ_DIR)/%.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -pthread -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 federacao: $(BUILD_DIR)/federacao
 	@mkdir -p logs data/federacao

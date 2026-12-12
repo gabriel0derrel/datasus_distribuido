@@ -49,7 +49,7 @@ static int ler_tudo(int descritor, unsigned char *dados, size_t tamanho) {
     return 0;
 }
 
-int ensure_directory(const char *caminho) {
+int criar_diretorio(const char *caminho) {
     char copia[PATH_MAX];
     size_t tamanho;
     size_t indice;
@@ -77,7 +77,7 @@ int ensure_directory(const char *caminho) {
     return 0;
 }
 
-static int ler_imagem(int descritor, unsigned char **imagem, size_t *tamanho) {
+static int ler_arquivo_aberto(int descritor, unsigned char **conteudo, size_t *tamanho) {
     struct stat informacoes;
 
     if (fstat(descritor, &informacoes) < 0)
@@ -87,15 +87,15 @@ static int ler_imagem(int descritor, unsigned char **imagem, size_t *tamanho) {
         return -1;
     }
     *tamanho = (size_t)informacoes.st_size;
-    *imagem = malloc(*tamanho == 0u ? 1u : *tamanho);
-    if (*imagem == NULL)
+    *conteudo = malloc(*tamanho == 0u ? 1u : *tamanho);
+    if (*conteudo == NULL)
         return -1;
-    return ler_tudo(descritor, *imagem, *tamanho);
+    return ler_tudo(descritor, *conteudo, *tamanho);
 }
 
-int load_file(const char *caminho, unsigned char **dados, size_t *tamanho) {
-    unsigned char *imagem = NULL;
-    size_t tamanho_imagem = 0u;
+int carregar_arquivo(const char *caminho, unsigned char **dados, size_t *tamanho) {
+    unsigned char *conteudo = NULL;
+    size_t tamanho_conteudo = 0u;
     int descritor;
     int erro;
 
@@ -108,43 +108,43 @@ int load_file(const char *caminho, unsigned char **dados, size_t *tamanho) {
     descritor = open(caminho, O_RDONLY);
     if (descritor < 0)
         return errno == ENOENT ? 0 : -1;
-    erro = ler_imagem(descritor, &imagem, &tamanho_imagem) < 0 ? errno : 0;
+    erro = ler_arquivo_aberto(descritor, &conteudo, &tamanho_conteudo) < 0 ? errno : 0;
     if (close(descritor) < 0 && erro == 0)
         erro = errno;
     if (erro != 0) {
-        free(imagem);
+        free(conteudo);
         errno = erro;
         return -1;
     }
-    *dados = imagem;
-    *tamanho = tamanho_imagem;
+    *dados = conteudo;
+    *tamanho = tamanho_conteudo;
     return 1;
 }
 
-int load_file_exact(const char *caminho, void *dados, size_t tamanho) {
-    unsigned char *imagem;
-    size_t tamanho_imagem;
+int carregar_arquivo_exato(const char *caminho, void *dados, size_t tamanho) {
+    unsigned char *conteudo;
+    size_t tamanho_conteudo;
     int resultado;
 
     if (dados == NULL && tamanho > 0u) {
         errno = EINVAL;
         return -1;
     }
-    resultado = load_file(caminho, &imagem, &tamanho_imagem);
+    resultado = carregar_arquivo(caminho, &conteudo, &tamanho_conteudo);
     if (resultado != 1)
         return resultado;
-    if (tamanho_imagem != tamanho) {
-        free(imagem);
+    if (tamanho_conteudo != tamanho) {
+        free(conteudo);
         errno = EINVAL;
         return -1;
     }
     if (tamanho > 0u)
-        memcpy(dados, imagem, tamanho);
-    free(imagem);
+        memcpy(dados, conteudo, tamanho);
+    free(conteudo);
     return 1;
 }
 
-int save_file_atomic(const char *caminho, const void *dados, size_t tamanho) {
+int salvar_arquivo(const char *caminho, const void *dados, size_t tamanho) {
     char temporario[PATH_MAX];
     int descritor;
     int erro;
@@ -182,10 +182,10 @@ int save_file_atomic(const char *caminho, const void *dados, size_t tamanho) {
     return 0;
 }
 
-static int calcular_tamanho(size_t cabecalho, const struct colecao_arquivo *colecoes, size_t quantidade, size_t *tamanho) {
+static int calcular_tamanho(size_t cabecalho, const struct arquivo *colecoes, size_t quantidade, size_t *tamanho) {
     *tamanho = cabecalho;
     for (size_t i = 0; i < quantidade; ++i) {
-        const struct colecao_arquivo *colecao = &colecoes[i];
+        const struct arquivo *colecao = &colecoes[i];
         if (colecao->tamanho_registro == 0u || *colecao->quantidade > (SIZE_MAX - *tamanho) / colecao->tamanho_registro) {
             errno = EOVERFLOW;
             return -1;
@@ -195,36 +195,36 @@ static int calcular_tamanho(size_t cabecalho, const struct colecao_arquivo *cole
     return 0;
 }
 
-int salvar_colecoes(const char *caminho, const void *cabecalho, size_t tamanho_cabecalho, const struct colecao_arquivo *colecoes, size_t quantidade) {
+int salvar_colecoes(const char *caminho, const void *cabecalho, size_t tamanho_cabecalho, const struct arquivo *colecoes, size_t quantidade) {
     size_t tamanho, posicao = tamanho_cabecalho;
-    unsigned char *imagem;
+    unsigned char *conteudo;
     int resultado;
 
     if (calcular_tamanho(tamanho_cabecalho, colecoes, quantidade, &tamanho) < 0)
         return -1;
-    imagem = malloc(tamanho);
-    if (imagem == NULL)
+    conteudo = malloc(tamanho);
+    if (conteudo == NULL)
         return -1;
-    memcpy(imagem, cabecalho, tamanho_cabecalho);
+    memcpy(conteudo, cabecalho, tamanho_cabecalho);
     for (size_t i = 0; i < quantidade; ++i) {
         size_t bytes = (size_t)*colecoes[i].quantidade * colecoes[i].tamanho_registro;
         if (bytes > 0u)
-            memcpy(imagem + posicao, colecoes[i].registros, bytes);
+            memcpy(conteudo + posicao, colecoes[i].registros, bytes);
         posicao += bytes;
     }
-    resultado = save_file_atomic(caminho, imagem, tamanho);
-    free(imagem);
+    resultado = salvar_arquivo(caminho, conteudo, tamanho);
+    free(conteudo);
     return resultado;
 }
 
-static int decodificar_colecoes(const unsigned char *imagem, size_t tamanho, void *cabecalho, size_t tamanho_cabecalho, struct colecao_arquivo *colecoes, size_t quantidade) {
+static int decodificar_colecoes(const unsigned char *conteudo, size_t tamanho, void *cabecalho, size_t tamanho_cabecalho, int validar_versao, struct arquivo *colecoes, size_t quantidade) {
     size_t esperado, posicao = tamanho_cabecalho;
 
-    if (tamanho_cabecalho < 2u * sizeof(uint32_t) || tamanho < tamanho_cabecalho || memcmp(imagem, cabecalho, 2u * sizeof(uint32_t)) != 0) {
+    if (tamanho < tamanho_cabecalho || (validar_versao && (tamanho_cabecalho < sizeof(uint32_t) || memcmp(conteudo, cabecalho, sizeof(uint32_t)) != 0))) {
         errno = EINVAL;
         return -1;
     }
-    memcpy(cabecalho, imagem, tamanho_cabecalho);
+    memcpy(cabecalho, conteudo, tamanho_cabecalho);
     if (calcular_tamanho(tamanho_cabecalho, colecoes, quantidade, &esperado) < 0)
         return -1;
     if (tamanho != esperado) {
@@ -237,25 +237,25 @@ static int decodificar_colecoes(const unsigned char *imagem, size_t tamanho, voi
             colecoes[i].registros = malloc(bytes);
             if (colecoes[i].registros == NULL)
                 return -1;
-            memcpy(colecoes[i].registros, imagem + posicao, bytes);
+            memcpy(colecoes[i].registros, conteudo + posicao, bytes);
         }
         posicao += bytes;
     }
     return 0;
 }
 
-int carregar_colecoes(const char *caminho, void *cabecalho, size_t tamanho_cabecalho, struct colecao_arquivo *colecoes, size_t quantidade) {
-    unsigned char *imagem;
+int carregar_colecoes(const char *caminho, void *cabecalho, size_t tamanho_cabecalho, int validar_versao, struct arquivo *colecoes, size_t quantidade) {
+    unsigned char *conteudo;
     size_t tamanho;
-    int resultado = load_file(caminho, &imagem, &tamanho);
+    int resultado = carregar_arquivo(caminho, &conteudo, &tamanho);
 
     for (size_t i = 0; i < quantidade; ++i)
         colecoes[i].registros = NULL;
     if (resultado != 1)
         return resultado;
-    resultado = decodificar_colecoes(imagem, tamanho, cabecalho, tamanho_cabecalho, colecoes, quantidade);
+    resultado = decodificar_colecoes(conteudo, tamanho, cabecalho, tamanho_cabecalho, validar_versao, colecoes, quantidade);
     int erro = errno;
-    free(imagem);
+    free(conteudo);
     if (resultado < 0) {
         for (size_t i = 0; i < quantidade; ++i) {
             free(colecoes[i].registros);
@@ -267,16 +267,15 @@ int carregar_colecoes(const char *caminho, void *cabecalho, size_t tamanho_cabec
     return 1;
 }
 
-struct cabecalho_registros {
-    uint32_t marca;
+struct registros {
     uint32_t versao;
     uint64_t tamanho_registro;
     uint64_t quantidade;
 };
 
-int save_records_atomic(const char *caminho, uint32_t marca, const void *registros, size_t quantidade, size_t tamanho_registro) {
-    struct cabecalho_registros cabecalho = {marca, 1u, tamanho_registro, quantidade};
-    struct colecao_arquivo colecao = { &cabecalho.quantidade, tamanho_registro, (void *)registros };
+int salvar_registros(const char *caminho, const void *registros, size_t quantidade, size_t tamanho_registro) {
+    struct registros cabecalho = {1u, tamanho_registro, quantidade};
+    struct arquivo colecao = { &cabecalho.quantidade, tamanho_registro, (void *)registros };
     if (quantidade > 0u && registros == NULL) {
         errno = EINVAL;
         return -1;
@@ -284,14 +283,14 @@ int save_records_atomic(const char *caminho, uint32_t marca, const void *registr
     return salvar_colecoes(caminho, &cabecalho, sizeof(cabecalho), &colecao, 1u);
 }
 
-int load_records(const char *caminho, uint32_t marca, void **registros, size_t *quantidade, size_t tamanho_registro) {
+int carregar_registros(const char *caminho, void **registros, size_t *quantidade, size_t tamanho_registro) {
     if (caminho == NULL || registros == NULL || quantidade == NULL || tamanho_registro == 0u) {
         errno = EINVAL;
         return -1;
     }
-    struct cabecalho_registros cabecalho = {marca, 1u, tamanho_registro, 0u};
-    struct colecao_arquivo colecao = {&cabecalho.quantidade, tamanho_registro, NULL};
-    int resultado = carregar_colecoes(caminho, &cabecalho, sizeof(cabecalho), &colecao, 1u);
+    struct registros cabecalho = {1u, tamanho_registro, 0u};
+    struct arquivo colecao = {&cabecalho.quantidade, tamanho_registro, NULL};
+    int resultado = carregar_colecoes(caminho, &cabecalho, sizeof(cabecalho), 1, &colecao, 1u);
     *registros = NULL;
     *quantidade = 0u;
     if (resultado != 1)
