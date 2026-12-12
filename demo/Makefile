@@ -23,9 +23,9 @@ $(BUILD_DIR)/federacao: $(OBJETOS_COMUNS) $(OBJ_DIR)/federacao/federacao.o
 $(BUILD_DIR)/estado: $(OBJETOS_COMUNS) $(OBJ_DIR)/estado/estado.o \
 		$(OBJ_DIR)/municipio/municipio.o $(OBJ_DIR)/comum/rpc.o
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -o $@ $^ $(RPC_LIBS)
+	$(CC) $(LDFLAGS) -pthread -o $@ $^ $(RPC_LIBS)
 
-$(OBJ_DIR)/comum/rpc.o: CPPFLAGS += $(RPC_CFLAGS)
+$(OBJ_DIR)/comum/rpc.o: CPPFLAGS += $(RPC_CFLAGS) -pthread
 
 $(OBJ_DIR)/%.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)

@@ -1,21 +1,115 @@
-# Especificação do Trabalho
+# Simulacro do DATASUS
+
+Sistema distribuído em três níveis — Federação, Estado e Município — que simula a distribuição e a compensação mensal de consultas e vacinas entre unidades de saúde.
 
 **SO:** Linux ou WSL  
 **Linguagem:** C (tipos padrão POSIX)  
 **Protocolo:** RPC entre Município e Estado (pois o *bind* é automático) e Sockets entre Estado e Federação.  
 **Verificação de Integridade:** Hash CRC32 enviado no payload de cada requisição para garantir a confiabilidade dos dados. Sempre que se receber uma requisição, deve-se verificar a integridade.
 
+## Sumário
+
+- [Como executar](#como-executar)
+- [Visão geral](#visão-geral)
+- [Passagem mensal](#passagem-mensal)
+- [Federação](#federação)
+- [Estado](#estado)
+- [Município](#município)
+- [Estrutura de arquivos](#estrutura-de-arquivos)
+
+---
+
+## Como executar
+
+A demo local compila os mesmos fontes do projeto, mas mantém os executáveis, arquivos persistentes e logs dentro de `demo/`. O `Makefile` principal e os fontes do projeto não são modificados. Os CSVs de exemplo são reutilizados de `usuarios/`, sem cópias.
+
+### Requisitos
+
+No Debian/Ubuntu ou WSL:
+
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config libtirpc-dev rpcbind
+sudo service rpcbind start
+```
+
+### Compilar
+
+Na raiz do repositório:
+
+```sh
+make -C demo
+```
+
+### Executar em três terminais
+
+Rode cada comando a partir da raiz do repositório. Cada processo também registra sua saída padrão e seus erros em um arquivo separado dentro de `demo/logs/`. A saída dos Municípios filhos fica junto ao log do Estado que os iniciou.
+
+**Terminal 1 — Federação:**
+
+```sh
+make -C demo federacao
+```
+
+**Terminal 2 — Estado 0:**
+
+```sh
+make -C demo estado-0
+```
+
+**Terminal 3 — Estado 1:**
+
+```sh
+make -C demo estado-1
+```
+
+Para acompanhar todos os logs em outro terminal:
+
+```sh
+make -C demo logs
+```
+
+Encerre os processos com `Ctrl+C`.
+
+Os logs capturam todas as mensagens que os programas já emitem, incluindo estoques atualizados, serviços indisponíveis, etapas do ciclo e erros. O código atual não registra uma linha para cada solicitação concluída com sucesso; adicionar esse nível de rastreamento exigiria instrumentar o código principal ou manter uma cópia instrumentada separada.
+
+### Recomeçar do zero
+
+Pare os três processos antes de limpar os dados persistentes e logs exclusivos da demo:
+
+```sh
+make -C demo reset
+```
+
+Isso não remove `data/` nem `logs/` da raiz do projeto. Para apagar apenas os executáveis e objetos da demo:
+
+```sh
+make -C demo clean
+```
+
+---
+
+## Visão geral
+
 O sistema é subdividido em três níveis: Federação, Estado e Município, sendo cada um representado por um processo no computador durante o teste no computador; na versão final, a Federação é um servidor externo dedicado.
+
+### Identificação do usuário
 
 O ID do usuário é um `uint64_t`, no qual os primeiros 46 bits correspondem ao código único do usuário, os 5 bits seguintes correspondem ao código único do Estado e os 13 bits restantes correspondem ao código único do Município. O código numérico de cada Município é único em toda a Federação, e não apenas dentro de seu respectivo Estado. **[46/5/13]**, nessa exata ordem.
 
 A identificação do Estado e do Município de origem do usuário é realizada por meio desse ID, utilizando operações *bitwise*. Sempre que um Município for identificado nas estruturas de dados, nos registros ou nas mensagens, deverá ser utilizado seu ID global, único em toda a Federação. Não devem ser utilizados identificadores municipais locais que possam se repetir entre Estados.
 
+### Serviços
+
 Os serviços possuem os seguintes códigos numéricos: **0 = consulta** e **1 = vacina**.
+
+### Dimensões e estoques
 
 A Federação pode possuir até 32 Estados e, por padrão, cada Estado possui 10 Municípios.
 
 O sistema consiste em um simulacro do DATASUS. Nesse sistema, cada Estado possui 500 vacinas e 500 consultas disponíveis, enquanto cada Município possui 50 vacinas e 50 consultas disponíveis.
+
+### Regras de compensação
 
 Quando um usuário de outro Estado realiza uma consulta ou vacinação em um Município, o Estado onde o serviço foi realizado recebe da Federação mais uma consulta ou vacina no mês seguinte, enquanto a quantidade correspondente é decrescida do Estado de origem do usuário.
 
@@ -25,7 +119,9 @@ A cada reposição mensal, cada Município utiliza **50 unidades como base fixa*
 
 As quantidades que resultarem em saldo negativo não serão descartadas nem convertidas em estoque negativo disponível. Serão registradas como obrigações pendentes, permanecendo armazenadas para serem abatidas nas reposições dos meses posteriores até sua quitação. Essa regra é aplicada tanto às compensações estaduais quanto às municipais.
 
-## Passagem Mensal
+---
+
+## Passagem mensal
 
 A passagem mensal é ditada pela Federação, e a passagem dos meses ocorre a cada 5 minutos do tempo real, a partir da biblioteca `time.h`.
 
@@ -74,148 +170,6 @@ A compensação municipal complementa a compensação estadual, permitindo que o
 
 **Persistência de Dados:** Mantém, em arquivos binários dedicados, os registros de dívidas interestaduais e municipais recebidos dos Estados, os totais de obrigações municipais pendentes informados por cada Estado e as informações necessárias para controlar a compensação mensal. Também persiste o conjunto de Estados participantes, os relatórios recebidos, as compensações enviadas, as confirmações e a última etapa concluída por Estado. Os registros são atualizados a cada alteração, evitando a perda de dados e a realização duplicada de compensações caso o processo seja encerrado inesperadamente.
 
-### Estruturas de Dados da Federação
-
-A Federação mantém estruturas para identificar os Estados participantes, consolidar as dívidas interestaduais, agrupar as dívidas municipais e acompanhar as confirmações de recebimento. Sempre que uma coleção possuir quantidade variável de registros, deverá ser utilizada uma pilha. As únicas estruturas vetoriais fixas de dívidas mantidas pela Federação são o vetor de dívidas estaduais de 64 posições descrito a seguir.
-
-#### 1. Vetor de Estados Ativos
-
-Armazena os Estados cadastrados e as informações necessárias para estabelecer a comunicação com cada um. A capacidade máxima é de 32 Estados, mas somente os Estados participantes da execução são considerados ativos.
-
-| ID do Estado | Situação | Conexão |
-|---:|---|---|
-| 0 | Ativo | Conexão do Estado 0 |
-| 1 | Ativo | Conexão do Estado 1 |
-| 2 | Não cadastrado | — |
-| ... | ... | ... |
-| 31 | Não cadastrado | — |
-
-Cada elemento armazena o ID do Estado, a conexão correspondente e sua situação no ciclo mensal. A quantidade de Estados ativos é determinada pelos Estados cadastrados para aquela execução.
-
-#### 2. Vetor de Dívidas Estaduais da Federação
-
-A Federação mantém um vetor de 64 posições, com duas posições para cada um dos 32 Estados possíveis. Cada posição representa o saldo interestadual líquido de consultas ou vacinas de um Estado, após a consolidação dos relatórios recebidos e a consideração das obrigações municipais pendentes informadas pelo Estado. O vetor é definido conceitualmente como `int32_t dividas_estaduais[64]`.
-
-A posição é calculada por:
-
-`posicao = 2 * ID_ESTADO + codigo_servico`
-
-Em que `codigo_servico` é 0 para consulta e 1 para vacina. Valores positivos representam saldo credor do Estado; valores negativos representam saldo devedor ou obrigação pendente. O cálculo é independente para consultas e vacinas.
-
-| Posição | Estado | Serviço | Saldo representado |
-|---:|---:|---|---|
-| 0 | 0 | Consulta | Saldo líquido do Estado 0 em consultas |
-| 1 | 0 | Vacina | Saldo líquido do Estado 0 em vacinas |
-| 2 | 1 | Consulta | Saldo líquido do Estado 1 em consultas |
-| 3 | 1 | Vacina | Saldo líquido do Estado 1 em vacinas |
-| 4 | 2 | Consulta | Saldo líquido do Estado 2 em consultas |
-| 5 | 2 | Vacina | Saldo líquido do Estado 2 em vacinas |
-| ... | ... | ... | ... |
-| 62 | 31 | Consulta | Saldo líquido do Estado 31 em consultas |
-| 63 | 31 | Vacina | Saldo líquido do Estado 31 em vacinas |
-
-Os registros bilaterais recebidos dos relatórios são mantidos separadamente em uma pilha, permitindo conferir a correspondência entre cada Estado credor, Estado devedor e tipo de serviço. O vetor de 64 posições armazena o saldo consolidado utilizado no cálculo da compensação estadual.
-
-#### 3. Pilha de Registros de Dívidas Interestaduais
-
-A Federação mantém uma pilha com os registros bilaterais extraídos dos relatórios dos Estados. Cada elemento identifica o Estado credor, o Estado devedor, o tipo de serviço e a quantidade correspondente.
-
-| Estado credor | Estado devedor | Serviço | Quantidade |
-|---:|---:|---|---:|
-| 0 | 1 | Consulta | 3 |
-| 0 | 1 | Vacina | 2 |
-| 0 | 2 | Consulta | 1 |
-| 1 | 0 | Consulta | 4 |
-| 2 | 0 | Vacina | 2 |
-
-A pilha permite conferir os valores consolidados no vetor de dívidas estaduais e manter os dados de origem necessários à validação dos relatórios.
-
-#### 4. Pilha de Registros de Dívidas Municipais Recebidos
-
-A Federação mantém os registros recebidos dos Estados credores. Cada elemento identifica o Estado que realizou o atendimento, o Estado de origem do usuário, o ID global do Município de origem e as quantidades de consultas e vacinas devidas.
-
-| Estado credor | Estado devedor | ID global do Município devedor | Consultas | Vacinas |
-|---:|---:|---:|---:|---:|
-| 0 | 1 | 10 | 3 | 2 |
-| 0 | 1 | 11 | 1 | 0 |
-| 2 | 1 | 10 | 2 | 1 |
-| 1 | 0 | 2 | 4 | 3 |
-| 2 | 0 | 2 | 1 | 2 |
-
-Os registros são inseridos na pilha à medida que são recebidos. Quando Estados credores diferentes informarem dívidas referentes ao mesmo Estado devedor e ao mesmo ID global de Município, as quantidades correspondentes serão somadas durante o agrupamento.
-
-Após o agrupamento, a pilha encaminhada a cada Estado devedor contém, conceitualmente, os seguintes registros:
-
-| Estado destinatário | ID global do Município devedor | Consultas a descontar | Vacinas a descontar |
-|---:|---:|---:|---:|
-| 1 | 10 | 5 | 3 |
-| 1 | 11 | 1 | 0 |
-| 0 | 2 | 5 | 5 |
-
-O Estado destinatário recebe somente os débitos dos Municípios pertencentes ao seu território. A identificação dos Estados credores permanece nos registros mantidos pela Federação para permitir a conferência com os registros bilaterais de dívidas interestaduais.
-
-#### 5. Vetor de Controle de Recebimento das Compensações
-
-A Federação mantém um vetor de 32 posições com o estado de recebimento de cada Estado ativo. Esse controle é utilizado para saber se todos receberam a compensação enviada.
-
-| ID do Estado | Relatório recebido | Compensação enviada | Recebimento confirmado |
-|---:|---|---|---|
-| 0 | Sim | Sim | Sim |
-| 1 | Sim | Sim | Sim |
-| 2 | Não cadastrado | — | — |
-| ... | ... | ... | ... |
-
-Cada elemento registra o ID do Estado, a situação do relatório, a situação do envio da compensação, a confirmação recebida e a última etapa concluída. A confirmação do Estado significa que ele recebeu a compensação da Federação. Não representa a conclusão da distribuição municipal interna, que é responsabilidade exclusiva do próprio Estado.
-
-#### 6. Relação entre as Estruturas da Federação
-
-A organização geral dos dados pode ser visualizada da seguinte forma:
-
-```text
-VETOR DE ESTADOS ATIVOS
-        |
-        +---- conexões e identificadores dos Estados
-        |
-        v
-RELATÓRIOS RECEBIDOS DOS ESTADOS
-        |
-        +---- vetor de dívidas interestaduais de cada Estado
-        +---- pilha de dívidas municipais de cada Estado
-        |
-        v
-PILHA DE REGISTROS BILATERAIS DE DÍVIDAS INTERESTADUAIS
-        |
-        +---- Estado credor
-        +---- Estado devedor
-        +---- Serviço (0 = consulta; 1 = vacina)
-        +---- Quantidade
-        |
-        v
-VETOR DE DÍVIDAS ESTADUAIS DA FEDERAÇÃO (64 POSIÇÕES)
-        |
-        v
-PILHA DE REGISTROS DE DÍVIDAS MUNICIPAIS
-        |
-        +---- Estado credor
-        +---- Estado devedor
-        +---- ID global do Município devedor
-        +---- Consultas
-        +---- Vacinas
-        |
-        v
-AGRUPAMENTO POR ESTADO E ID GLOBAL DO MUNICÍPIO DEVEDOR
-        |
-        v
-COMPENSAÇÃO ENVIADA AO ESTADO
-        |
-        +---- novo estoque estadual de consultas
-        +---- novo estoque estadual de vacinas
-        +---- lista de débitos municipais
-        |
-        v
-VETOR DE CONTROLE DAS CONFIRMAÇÕES DOS ESTADOS
-```
-
 ---
 
 ## Estado
@@ -260,25 +214,25 @@ Se o saldo calculado para um Município for negativo, seu estoque disponível se
 
 **Observação:** Ao finalizar os cálculos, o Estado verifica a correspondência contábil separadamente para consultas e vacinas. Para cada serviço, calcula a soma dos estoques municipais disponíveis e subtrai a soma das novas obrigações municipais pendentes. O resultado deve corresponder ao estoque estadual disponível recebido da Federação menos o déficit estadual informado pela Federação. Formalmente, para cada serviço `s`:
 
-\[
+$$
 R_{m,s}=50+I_{m,s}+C_{m,s}-D_{m,s}-P_{m,s}
-\]
+$$
 
 Em que `I` representa o saldo intraestadual do Município, `C` representa seu crédito interestadual, `D` representa seu débito interestadual e `P` representa sua obrigação municipal anterior. O estoque disponível e a nova obrigação do Município são calculados por:
 
-\[
+$$
 E_{m,s}=\max(0,R_{m,s})
-\]
+$$
 
-\[
+$$
 O_{m,s}=\max(0,-R_{m,s})
-\]
+$$
 
 Como os saldos intraestaduais representam apenas redistribuições entre Municípios do mesmo Estado, sua soma deve ser zero. Assim, a conferência contábil estadual é:
 
-\[
+$$
 \boxed{\sum_m E_{m,s}-\sum_m O_{m,s}=E_{e,s}-D_{e,s}}
-\]
+$$
 
 Em que `E_{e,s}` representa o estoque estadual disponível recebido da Federação e `D_{e,s}` representa o déficit estadual informado para aquele serviço. Se o saldo estadual calculado pela Federação for negativo, o estoque estadual disponível será zero e o déficit será enviado como valor positivo. Portanto, o Estado não deve comparar a soma líquida dos resultados municipais somente com o estoque disponível: deve subtrair as obrigações municipais e comparar o resultado com o estoque estadual menos o déficit estadual. Caso exista divergência, a distribuição deve ser considerada inconsistente.
 
@@ -291,222 +245,6 @@ Quando a requisição puder ser processada, o Estado atualiza os registros de d�
 Se o Estado receber novamente uma requisição com um identificador de transmição já registrado, não deverá contabilizá-la outra vez. Deverá retornar a situação já armazenada para aquele identificador. Assim, retransmissões causadas por perda de resposta não geram créditos ou débitos duplicados.
 
 **Persistência de Dados:** Mantém, em arquivos binários dedicados, o vetor de dívidas interestaduais, o vetor de dívidas intraestaduais, os registros de compensações entre Municípios, os créditos municipais decorrentes de atendimentos realizados para usuários de outros Estados, as obrigações municipais pendentes e os registros das transmições recebidas. Também persiste os vetores fixos de créditos interestaduais, débitos interestaduais recebidos e obrigações municipais pendentes, a fila FIFO de requisições pendentes, o histórico de transmições com seus estados de processamento, as máscaras de controle de envio e confirmação dos Municípios e a última etapa concluída de cada compensação, atualizando os dados a cada alteração para permitir a retomada após encerramento inesperado.
-
-### Estruturas de Dados do Estado
-
-O Estado mantém estruturas independentes para as dívidas estaduais, as compensações municipais intraestaduais, os créditos e débitos municipais interestaduais, as obrigações pendentes, a fila de requisições pendentes, o histórico de transmições e o controle das confirmações dos Municípios. As coleções de tamanho variável que não possuem quantidade máxima previamente conhecida são representadas por pilhas, com exceção da fila FIFO de requisições pendentes e do histórico de transmições, que possui consulta indexada pelo identificador da transmição. As requisições pendentes são mantidas em uma fila FIFO, pois precisam ser processadas na ordem de chegada. Permanecem como vetores fixos o vetor de dívidas interestaduais de 64 posições, o vetor de dívidas intraestaduais de 20 posições e os vetores municipais de 10 × 2 posições para créditos interestaduais, débitos interestaduais recebidos e obrigações municipais pendentes. O controle de envio e confirmação dos estoques municipais é mantido por máscaras de bits, sem utilizar uma pilha ou uma coleção dinâmica.
-
-#### 1. Vetor de Dívidas Interestaduais
-
-É um vetor de 64 posições, com duas posições para cada um dos 32 Estados possíveis. Cada posição armazena uma quantidade de consultas ou vacinas devida ao Estado atual.
-
-| Posição | Estado de origem da dívida | Serviço |
-|---:|---|---|
-| 0 | Estado 0 | Consulta |
-| 1 | Estado 0 | Vacina |
-| 2 | Estado 1 | Consulta |
-| 3 | Estado 1 | Vacina |
-| 4 | Estado 2 | Consulta |
-| 5 | Estado 2 | Vacina |
-| ... | ... | ... |
-| 62 | Estado 31 | Consulta |
-| 63 | Estado 31 | Vacina |
-
-A posição é calculada por `2 * ID_ESTADO + codigo_servico`, sendo 0 para consulta e 1 para vacina. As posições referentes ao próprio Estado não são utilizadas para registrar dívidas contra si mesmo. O vetor é mantido com as 64 posições fixas, conforme definido na especificação.
-
-#### 2. Vetor de Dívidas Intraestaduais
-
-As compensações entre Municípios do mesmo Estado são organizadas em um vetor fixo de 20 posições, com duas posições para cada um dos dez Municípios associados ao Estado: uma para consultas e outra para vacinas. Cada posição armazena o saldo líquido do Município para aquele serviço. Valores positivos representam créditos do Município; valores negativos representam débitos do Município.
-
-O vetor é definido conceitualmente como `int64_t dividas_intraestaduais[20]`. A posição é associada ao ID global do Município por meio da configuração dos dez Municípios pertencentes ao Estado. O ID global é mantido em todos os registros e mensagens; a posição do vetor é somente uma posição física de armazenamento, não um identificador municipal alternativo.
-
-A posição é calculada por `2 * indice_configurado(ID_GLOBAL_MUNICIPIO) + codigo_servico`, em que `codigo_servico` é 0 para consulta e 1 para vacina. A função de configuração deve localizar o ID global correspondente entre os Municípios associados ao Estado.
-
-**Exemplo para um Estado cujos Municípios possuem IDs globais de 0 a 9:**
-
-| Posição | ID global do Município | Serviço | Saldo |
-|---:|---:|---|---:|
-| 0 | 0 | Consulta | +2 |
-| 1 | 0 | Vacina | 0 |
-| 2 | 1 | Consulta | -1 |
-| 3 | 1 | Vacina | +3 |
-| 4 | 2 | Consulta | 0 |
-| 5 | 2 | Vacina | -2 |
-| ... | ... | ... | ... |
-| 18 | 9 | Consulta | +1 |
-| 19 | 9 | Vacina | 0 |
-
-Quando um Município realiza um atendimento para usuário de outro Município do mesmo Estado, o saldo do Município prestador é incrementado e o saldo do Município de origem é decrementado na posição correspondente ao tipo de serviço. Atendimentos para usuários do próprio Município não alteram esse vetor.
-
-#### 3. Vetor de Créditos Municipais Interestaduais
-
-Armazena os créditos pertencentes aos Municípios do Estado atual por atendimentos realizados para usuários de outros Estados. Como cada Estado possui dez Municípios e os créditos são acumulados por Município prestador e tipo de serviço, utiliza-se o vetor fixo `int32_t creditos_interestaduais[10][2]`. O primeiro índice corresponde à posição do Município na configuração local do Estado; o segundo corresponde ao código do serviço, sendo 0 para consulta e 1 para vacina.
-
-| Índice local | ID global do Município prestador | Serviço 0 — Consulta | Serviço 1 — Vacina |
-|---:|---:|---:|---:|
-| 0 | 0 | 3 | 2 |
-| 1 | 1 | 5 | 1 |
-| 2 | 2 | 0 | 4 |
-| 3 | 3 | 2 | 0 |
-| ... | ... | ... | ... |
-| 9 | 9 | 1 | 3 |
-
-O ID global do Município é mantido na configuração do Estado e nos registros e mensagens. Para acessar o vetor, o sistema localiza esse ID na configuração e utiliza o índice local correspondente. Assim, não é necessário percorrer uma pilha para localizar o crédito de um Município, nem utilizar o ID global diretamente como índice do vetor. Essa estrutura não precisa identificar o Município de origem do usuário, pois essa informação é mantida separadamente na pilha de dívidas municipais interestaduais enviadas à Federação.
-
-#### 4. Pilha de Dívidas Municipais Interestaduais Enviadas à Federação
-
-Registra os Municípios de outros Estados cujos usuários foram atendidos pelos Municípios do Estado atual. Cada elemento identifica o Estado e o ID global do Município de origem do usuário e as quantidades correspondentes.
-
-| Estado de origem | ID global do Município de origem | Consultas devidas | Vacinas devidas |
-|---:|---:|---:|---:|
-| 1 | 10 | 2 | 1 |
-| 1 | 11 | 3 | 0 |
-| 2 | 20 | 1 | 2 |
-| 2 | 21 | 0 | 1 |
-
-Atendimentos para usuários da mesma origem podem ser acumulados no mesmo registro. O Estado que realizou o atendimento é identificado pelo próprio processo remetente quando a Federação recebe a pilha.
-
-#### 5. Vetor de Débitos Municipais Interestaduais Recebidos da Federação
-
-Armazena os débitos dos Municípios do Estado atual referentes a atendimentos realizados em outros Estados. Como a Federação já agrupa as dívidas provenientes de diferentes Estados credores por Município devedor e tipo de serviço, utiliza-se o vetor fixo `int32_t debitos_interestaduais_recebidos[10][2]`. O primeiro índice corresponde à posição do Município na configuração local do Estado; o segundo corresponde ao código do serviço, sendo 0 para consulta e 1 para vacina.
-
-| Índice local | ID global do Município devedor | Serviço 0 — Consulta | Serviço 1 — Vacina |
-|---:|---:|---:|---:|
-| 0 | 0 | 4 | 2 |
-| 1 | 1 | 1 | 3 |
-| 2 | 2 | 2 | 0 |
-| 3 | 3 | 0 | 1 |
-| ... | ... | ... | ... |
-| 9 | 9 | 3 | 2 |
-
-O ID global do Município permanece como identificador utilizado nas mensagens e nos registros. Para acessar o vetor, o Estado localiza o ID global na configuração dos dez Municípios e utiliza o índice local correspondente. Como a Federação envia os débitos já consolidados, não é necessário manter uma coleção dinâmica para agrupá-los novamente.
-
-#### 6. Vetor de Obrigações Municipais Pendentes
-
-Armazena os saldos negativos que não puderam ser compensados no período em que foram gerados. Como existem dez Municípios e dois serviços, e as obrigações são agrupadas por Município e tipo de serviço, utiliza-se o vetor fixo `int32_t obrigacoes_municipais_pendentes[10][2]`. O primeiro índice corresponde à posição do Município na configuração local do Estado; o segundo corresponde ao código do serviço, sendo 0 para consulta e 1 para vacina.
-
-| Índice local | ID global do Município | Serviço 0 — Consulta | Serviço 1 — Vacina |
-|---:|---:|---:|---:|
-| 0 | 0 | 4 | 0 |
-| 1 | 1 | 0 | 2 |
-| 2 | 2 | 0 | 0 |
-| 3 | 3 | 1 | 0 |
-| ... | ... | ... | ... |
-| 9 | 9 | 0 | 0 |
-
-Na reposição mensal, a obrigação pendente é descontada da base fixa de 50 unidades do Município. Se o resultado continuar negativo, o valor restante é atualizado na mesma posição do vetor para o mês seguinte. Se for positivo ou igual a zero, a obrigação correspondente é quitada e a posição é zerada. Os valores de estoque que sobrarem ao fim do mês são desconsiderados e não são acumulados. O ID global do Município continua sendo utilizado nos registros e nas mensagens; o índice local é utilizado somente para acessar o vetor fixo.
-
-#### 7. Cálculo Iterativo e Envio dos Estoques Municipais
-
-O Estado não mantém uma tabela, pilha ou outra coleção com todos os estoques municipais calculados. O cálculo é realizado iterativamente, Município por Município, utilizando variáveis auxiliares para armazenar temporariamente os valores do serviço em processamento. Consultas e vacinas são calculadas separadamente.
-
-Para cada Município, identificado sempre pelo seu ID global, o Estado obtém o saldo intraestadual correspondente no vetor de 20 posições e consulta os créditos interestaduais, os débitos interestaduais recebidos da Federação e as obrigações pendentes nos respectivos vetores de 10 × 2 posições. Para acessar essas estruturas, localiza o ID global do Município na configuração local e utiliza o índice correspondente. Com esses valores, calcula o resultado a partir da base fixa de 50 unidades:
-
-`saldo = 50 + saldo_intraestadual + credito_interestadual - debito_interestadual - obrigacao_anterior`
-
-Se o resultado for positivo ou igual a zero, ele corresponde ao novo estoque disponível do Município para aquele serviço. Se for negativo, o estoque disponível será zero e o valor absoluto será registrado como nova obrigação municipal pendente.
-
-A conferência contábil deve ser concluída antes do envio dos novos estoques. Para isso, o Estado realiza uma primeira passagem pelos Municípios, recalculando os saldos com variáveis auxiliares e acumulando somente os totais necessários à verificação, separadamente para consultas e vacinas. A soma dos estoques disponíveis, descontada a soma das novas obrigações municipais pendentes, deve corresponder ao estoque estadual disponível recebido da Federação menos o déficit estadual informado para o mesmo serviço. Somente se essa igualdade for satisfeita o Estado realiza uma segunda passagem pelos Municípios, recalcula cada estoque com as mesmas variáveis auxiliares e envia imediatamente o resultado ao respectivo Município por RPC. Dessa forma, nenhum conjunto de estoques calculados precisa ser armazenado em uma estrutura intermediária.
-
-As obrigações pendentes atualizadas devem ser persistidas durante o processamento. Os dados de entrada do ciclo e a etapa de envio também devem permanecer registrados até que todos os Municípios confirmem a aplicação dos novos estoques, permitindo retomar o processamento sem duplicar operações após uma interrupção.
-
-#### 8. Fila FIFO de Requisições RPC Pendentes
-
-Durante o período de compensação, as requisições recebidas dos Municípios são armazenadas em uma fila FIFO e processadas após a finalização da compensação. Cada registro contém o ID global do Município solicitante, o ID do usuário, o identificador da transmição, o tipo de serviço, o Estado de origem, o ID global do Município de origem e a situação do processamento. A fila contém somente transmições ainda pendentes de processamento; quando uma transmição é concluída ou rejeitada, ela é removida da fila, mas permanece registrada no histórico de transmições.
-
-| Ordem de chegada | ID da transmição | ID global do Município solicitante | ID do usuário | Serviço | Estado de origem | ID global do Município de origem | Situação |
-|---:|---:|---:|---|---|---:|---:|---|
-| 1 | 1001 | 3 | ID do usuário A | Consulta (0) | 1 | 10 | Pendente |
-| 2 | 1002 | 7 | ID do usuário B | Vacina (1) | 0 | 2 | Pendente |
-
-A fila possui operações de inserção no final e remoção no início, preservando diretamente a ordem de chegada. Não é necessário utilizar uma pilha auxiliar. O Estado obtém o Estado e o ID global do Município de origem a partir do ID do usuário. O Município solicitante é identificado pelo ID global associado ao serviço RPC que originou a chamada.
-
-O identificador da transmição é um `uint32_t` formado pelo ID global do Município nos 13 bits mais significativos e por um contador sequencial persistente de 19 bits nos bits restantes. O contador é incrementado e persistido antes do envio da requisição, garantindo identificadores distintos entre Municípios e após reinicializações. Uma requisição já registrada não pode ser contabilizada novamente. O Estado retorna imediatamente a situação pendente ao receber a requisição e, depois de processá-la, disponibiliza sua situação definitiva para consulta pelo Município.
-
-As requisições só são contabilizadas após serem processadas. Enquanto estiverem pendentes, o Município não decrementa seu contador nem considera o atendimento concluído. A fila deve ser persistida para permitir a retomada após o encerramento inesperado do processo.
-
-#### 9. Histórico de Transmições RPC
-
-O Estado mantém um histórico persistente de todas as transmições recebidas, incluindo as que já foram concluídas ou rejeitadas e, portanto, removidas da fila FIFO de requisições pendentes. O histórico permite localizar uma transmição pelo seu identificador, consultar sua situação e impedir que retransmissões sejam contabilizadas novamente.
-
-Cada registro contém, no mínimo, o ID da transmição, o ID global do Município solicitante, o ID do usuário, o tipo de serviço e a situação atual da transmição. Quando aplicável, também mantém o resultado do processamento ou o motivo da rejeição.
-
-| ID da transmição | ID global do Município solicitante | Serviço | Situação |
-|---:|---:|---|---|
-| 1001 | 3 | Consulta (0) | Pendente |
-| 1002 | 7 | Vacina (1) | Concluída |
-| 1003 | 1 | Consulta (0) | Rejeitada |
-
-O histórico pode ser implementado como uma tabela indexada pelo ID da transmição ou como um arquivo persistente de registros acompanhado de um índice de consulta pelo identificador. A consulta ao histórico não deve depender da posição da transmição na fila FIFO. Os registros permanecem armazenados mesmo após a conclusão ou rejeição, evitando a reutilização de identificadores e a contabilização duplicada de atendimentos.
-
-#### 10. Controle de Envio e Confirmação dos Municípios
-
-O Estado controla quais Municípios receberam os novos estoques e quais confirmaram sua aplicação. Como cada Estado possui dez Municípios configurados, esse controle é representado por duas máscaras de bits de 16 bits: `uint16_t municipios_com_estoque_enviado` e `uint16_t municipios_com_confirmacao`. Cada bit corresponde a um Município da configuração do Estado; a associação entre o bit e o Município é feita pelo ID global registrado na configuração. O ID global continua sendo utilizado nas mensagens e nos registros de comunicação. Para consultar ou alterar o estado de um Município, o sistema localiza seu ID global na configuração e utiliza a posição correspondente na máscara.
-
-| ID global do Município | Estoques enviados | Aplicação confirmada |
-|---:|---|---|
-| 0 | Sim | Sim |
-| 1 | Sim | Sim |
-| 2 | Sim | Não |
-| ... | ... | ... |
-| 9 | Não | Não |
-
-Um bit é ativado na máscara de envio quando o Estado transmite os novos estoques ao Município correspondente. O bit da máscara de confirmação é ativado quando o Município confirma que recebeu e aplicou os valores. Após todos os Municípios participantes confirmarem, o Estado considera concluída sua compensação municipal e pode resetar os acumuladores temporários utilizados naquele processamento. As obrigações pendentes e os registros necessários à recuperação não são apagados. Essa confirmação é interna ao Estado; não é enviada à Federação como confirmação de conclusão da distribuição municipal.
-
-#### 11. Relação entre as Estruturas do Estado
-
-```text
-REQUISIÇÕES RPC DE ATENDIMENTO DOS MUNICÍPIOS
-        |
-        +---- durante a compensação: armazenar na FILA FIFO
-        |
-        +---- após a compensação: processar na ordem de chegada
-        |
-        +---- origem no mesmo Estado
-        |         |
-        |         v
-        |   VETOR DE DÍVIDAS INTRAESTADUAIS (20 POSIÇÕES)
-        |         |
-        |         +---- saldos positivos dos Municípios credores
-        |         +---- saldos negativos dos Municípios devedores
-        |
-        +---- origem em outro Estado
-                  |
-                  +---- VETOR DE DÍVIDAS INTERESTADUAIS (64 POSIÇÕES)
-                  |
-                  +---- VETOR DE CRÉDITOS INTERESTADUAIS (10 × 2)
-                  |
-                  +---- PILHA DE DÍVIDAS MUNICIPAIS ENVIADAS
-                              |
-                              v
-                           FEDERAÇÃO
-                              |
-                              v
-                  VETOR DE DÉBITOS INTERESTADUAIS RECEBIDOS (10 × 2)
-                              |
-                              v
-                  VETOR DE OBRIGAÇÕES MUNICIPAIS PENDENTES (10 × 2)
-                              |
-                              v
-                  CÁLCULO DOS ESTOQUES MUNICIPAIS
-                              |
-                              v
-                  ENVIO DOS NOVOS ESTOQUES POR RPC
-                              |
-                              v
-                  MÁSCARAS DE ENVIO E CONFIRMAÇÃO DOS MUNICÍPIOS
-
-FILA FIFO DE REQUISIÇÕES PENDENTES
-        |
-        +---- transmições ainda não processadas
-        |
-        v
-HISTÓRICO PERSISTENTE DE TRANSMIÇÕES
-        |
-        +---- transmições pendentes
-        +---- transmições concluídas
-        +---- transmições rejeitadas
-```
 
 ---
 
@@ -535,204 +273,18 @@ Se o contador disponível atingir o valor 0, apenas retorna uma mensagem informa
 
 **Acesso:** O Município atua como terminal de acesso ao sistema, sendo responsável por receber a solicitação do usuário e processá-la. O acesso é feito recebendo o ID de usuário e o tipo de serviço (consulta ou vacina). Os Municípios consumirão massas de teste (arquivos `.csv` com `user_id` e `service`), para simular o acesso de um cidadão ao Município. O campo `service` utiliza 0 para consulta e 1 para vacina.
 
-### Estruturas de Dados do Município
-
-Cada processo municipal mantém somente as informações referentes ao seu próprio Município, identificado pelo ID global. Assim, embora o Estado possua dez processos municipais associados, cada processo possui seus próprios contadores e arquivo de persistência.
-
-#### 1. Identificação do Município
-
-| Informação | Conteúdo |
-|---|---|
-| ID global do Município | Identificador único de até 13 bits em toda a Federação |
-| ID do Estado | Identificador do Estado ao qual pertence |
-| Identificador do serviço RPC | O próprio ID global do Município |
-| Porta | Porta de comunicação do processo |
-| Estado da conexão | Situação da comunicação com o Estado |
-
-#### 2. Contadores de Estoque e Reservas
-
-Cada Município mantém dois vetores de dois elementos, um para consultas e outro para vacinas. O índice corresponde diretamente ao código do serviço: 0 para consulta e 1 para vacina.
-
-```c
-int64_t estoque_disponivel[2];
-int64_t estoque_reservado[2];
-```
-
-`estoque_disponivel` representa a quantidade total de unidades do serviço ainda não consumidas no período, enquanto `estoque_reservado` representa a parcela desse estoque comprometida com requisições que ainda não receberam confirmação definitiva do Estado. A quantidade que pode ser comprometida por novas requisições é calculada por:
-
-\[
-\text{Disponibilidade real}=\text{Estoque disponível}-\text{Estoque reservado}
-\]
-
-| Serviço | Código | Estoque-base mensal | Estoque disponível | Estoque reservado |
-|---|---:|---:|---:|---:|
-| Consultas | 0 | 50 | Quantidade não consumida | Quantidade comprometida em requisições pendentes |
-| Vacinas | 1 | 50 | Quantidade não consumida | Quantidade comprometida em requisições pendentes |
-
-Ao receber uma solicitação, o Município verifica se a disponibilidade real do serviço é maior que zero. Se houver unidade disponível, incrementa o contador de reservas antes de enviar a requisição ao Estado. Se não houver, retorna uma mensagem informando a indisponibilidade do serviço.
-
-Quando o Estado confirmar definitivamente o atendimento, o Município decrementa em uma unidade tanto `estoque_disponivel` quanto `estoque_reservado`. Quando o Estado rejeitar a transmição, o Município decrementa somente `estoque_reservado`, mantendo inalterado o estoque disponível. Enquanto não houver confirmação definitiva, a unidade permanece reservada e não pode ser comprometida por outra solicitação.
-
-Ao receber os novos estoques após a compensação mensal, o Município substitui integralmente os valores de `estoque_disponivel` pelos valores recebidos do Estado. As reservas associadas a transmições ainda pendentes não devem ser descartadas: o Município mantém ou reconstrói `estoque_reservado` a partir dos registros dessas transmições e verifica a disponibilidade real antes de aceitar novas solicitações. O estoque remanescente do período anterior não é acumulado.
-
-#### 3. Informações da Requisição de Atendimento
-
-Cada linha da massa de testes contém o ID do usuário e o tipo de serviço solicitado. Para comunicar o atendimento ao Estado, são utilizadas as seguintes informações:
-
-| Informação | Origem | Finalidade |
-|---|---|---|
-| ID da transmição | Gerado a partir do ID global do Município e de um contador sequencial persistente | Identificar exclusivamente o atendimento e impedir duplicação |
-| ID do Município prestador | Configuração do processo municipal | Identificar o Município que realizou o atendimento por seu ID global |
-| ID do usuário | Arquivo CSV | Identificar o usuário e extrair Estado e Município de origem |
-| Serviço | Arquivo CSV | Identificar consulta (0) ou vacina (1) |
-| CRC32 | Cálculo sobre a mensagem | Permitir a verificação de integridade pelo Estado |
-
-O ID global do Município prestador pode ser identificado pela própria configuração do processo municipal ou informado explicitamente na requisição. O ID do usuário permite obter os identificadores de origem por operações *bitwise*. O identificador de transmição é obrigatório para impedir que uma mesma requisição seja contabilizada mais de uma vez.
-
-#### 4. Fila de Atendimentos Pendentes
-
-Quando uma requisição é enviada ao Estado, o Município registra a transmição em uma fila local até receber sua confirmação definitiva. A fila contém exclusivamente as transmições que ainda estão pendentes. Quando uma transmição é concluída ou rejeitada, ela é removida da fila, mas seu registro permanece no histórico de transmições.
-
-| Ordem de chegada | ID da transmição | ID global do Município | ID do usuário | Serviço | Situação |
-|---:|---:|---:|---|---|---|
-| 1 | 1001 | 3 | ID do usuário A | Consulta (0) | Pendente |
-| 2 | 1002 | 7 | ID do usuário B | Vacina (1) | Pendente |
-
-Enquanto a situação for pendente, o atendimento não é descontado do estoque disponível, mas sua unidade permanece contabilizada em `estoque_reservado`. Após a confirmação definitiva do Estado, o contador de estoque disponível é decrementado e a reserva correspondente é liberada. Se a transmição for rejeitada, somente a reserva é liberada.
-
-A fila possui operações de inserção no final e remoção no início, preservando a ordem de chegada das solicitações pendentes. O identificador da transmição permanece associado ao atendimento no histórico mesmo após sua remoção da fila, para que uma repetição da requisição possa ser reconhecida e não gere um novo atendimento.
-
-#### 5. Histórico de Transmições
-
-O Município mantém um histórico persistente de todas as transmições enviadas ao Estado, incluindo as que já foram concluídas ou rejeitadas e removidas da fila de atendimentos pendentes. Esse histórico permite reconhecer retransmissões, consultar o resultado de solicitações anteriores e impedir que uma mesma solicitação seja enviada novamente com um identificador diferente.
-
-Cada registro contém, no mínimo, o ID da transmição, o ID global do Município, o ID do usuário, o tipo de serviço e a situação da transmição. Também pode armazenar o resultado recebido do Estado e informações necessárias para reconstruir as reservas associadas às transmições que continuam pendentes.
-
-| ID da transmição | ID global do Município | Serviço | Situação |
-|---:|---:|---|---|
-| 1001 | 3 | Consulta (0) | Pendente |
-| 1002 | 7 | Vacina (1) | Concluída |
-| 1003 | 1 | Consulta (0) | Rejeitada |
-
-O histórico pode ser implementado como uma tabela indexada pelo ID da transmição ou como um arquivo persistente de registros acompanhado de um índice de consulta pelo identificador. A consulta ao histórico não depende da posição da transmição na fila FIFO. Os registros permanecem armazenados mesmo após a conclusão ou rejeição.
-
-#### 6. Arquivo de Persistência do Município
-
-Cada processo mantém um arquivo binário próprio, identificado pelo ID global do Município, contendo os estoques daquele Município, as reservas, a sequência de transmições e os registros necessários à recuperação.
-
-| Arquivo | Conteúdo |
-|---|---|
-| `municipio_<ID_GLOBAL>.bin` | Estoque disponível de consultas e vacinas, estoque reservado, sequência de transmições e histórico dos atendimentos do Município identificado pelo ID global |
-
-Cada processo acessa exclusivamente o arquivo correspondente ao seu próprio ID global. A sequência utilizada para gerar identificadores de transmição deve ser persistida para evitar reutilização de identificadores após reinicializações. As reservas devem permanecer consistentes com as transmições ainda pendentes, mesmo após o encerramento inesperado do processo.
-
 ---
 
-## Estruturas de Comunicação entre os Níveis
-
-As mensagens trocadas entre os processos devem possuir campos suficientes para identificar a origem, o destino e o conteúdo da operação. O CRC32 acompanha cada mensagem e é verificado pelo processo receptor. As estruturas abaixo representam a organização conceitual dos dados transmitidos; não definem uma representação binária específica nem exigem o envio direto de estruturas de memória.
-
-### 1. Requisição de Atendimento — Município para Estado (RPC)
-
-| Informação | Conteúdo |
-|---|---|
-| ID da transmição | Identificador único do atendimento |
-| ID global do Município prestador | Município que realizou o atendimento |
-| ID do usuário | Identificação completa do usuário |
-| Tipo de serviço | Consulta (0) ou vacina (1) |
-| CRC32 | Verificação de integridade da mensagem |
-
-O Estado extrai o Estado e o ID global do Município de origem do usuário a partir do ID recebido. O Município prestador é identificado pela origem da chamada RPC ou informado explicitamente na requisição. O identificador da transmição é utilizado para reconhecer repetições e impedir a contabilização duplicada.
-
-### 2. Resposta Inicial da Requisição — Estado para Município (RPC)
-
-| Informação | Conteúdo |
-|---|---|
-| ID da transmição | Identificador da requisição recebida |
-| Situação | Pendente, caso ainda não tenha sido processada |
-| CRC32 | Verificação de integridade da resposta |
-
-O Estado retorna essa resposta imediatamente após validar e registrar persistentemente a requisição. A resposta indica apenas que a solicitação foi recebida; não representa a confirmação definitiva do atendimento.
-
-### 3. Consulta de Situação da Transmição — Município para Estado (RPC)
-
-| Informação | Conteúdo |
-|---|---|
-| ID global do Município solicitante | Município que originou a transmição |
-| ID da transmição | Transmição cuja situação será consultada |
-| CRC32 | Verificação de integridade da mensagem |
-
-O Município utiliza essa operação para consultar o andamento da solicitação sem manter a chamada RPC original bloqueada.
-
-### 4. Resultado da Transmição — Estado para Município (RPC)
-
-| Informação | Conteúdo |
-|---|---|
-| ID da transmição | Identificador da transmição consultada |
-| Situação definitiva | Processada ou rejeitada |
-| Resultado | Confirmação do atendimento ou motivo da rejeição |
-| CRC32 | Verificação de integridade da resposta |
-
-Quando a transmição estiver concluída, o Estado retorna sua situação definitiva. O Município somente decrementa seu contador após receber a indicação de que a transmição foi processada.
-
-### 5. Relatório Mensal — Estado para Federação (Socket)
-
-| Informação | Conteúdo |
-|---|---|
-| ID do Estado remetente | Estado que envia o relatório |
-| Vetor de dívidas interestaduais | 64 posições, com consultas e vacinas devidas por cada Estado |
-| Quantidade de registros municipais | Número de dívidas municipais informadas |
-| Pilha de dívidas municipais | Estado de origem, ID global do Município de origem, consultas e vacinas |
-| Total de obrigações municipais pendentes | Quantidades pendentes acumuladas no Estado, separadas por serviço |
-| CRC32 | Verificação de integridade da mensagem |
-
-### 6. Compensação Mensal — Federação para Estado (Socket)
-
-| Informação | Conteúdo |
-|---|---|
-| ID do Estado destinatário | Estado que receberá a compensação |
-| Novo estoque estadual de consultas | Quantidade calculada pela Federação |
-| Novo estoque estadual de vacinas | Quantidade calculada pela Federação |
-| Déficit estadual do ciclo | Valor negativo do saldo estadual, quando houver, para conferência com a distribuição municipal |
-| Quantidade de débitos municipais | Número de Municípios que possuem débitos a receber |
-| Pilha de débitos municipais | ID global do Município devedor, consultas e vacinas a descontar |
-| CRC32 | Verificação de integridade da mensagem |
-
-### 7. Atualização dos Estoques — Estado para Município (RPC)
-
-| Informação | Conteúdo |
-|---|---|
-| ID global do Município destinatário | Município que receberá os novos estoques |
-| Consultas disponíveis | Novo estoque de consultas |
-| Vacinas disponíveis | Novo estoque de vacinas |
-| Obrigações municipais pendentes | Valores que deverão ser descontados das reposições posteriores, quando houver |
-| CRC32 | Verificação de integridade da mensagem |
-
-### 8. Confirmações
-
-As confirmações de recebimento mantêm o mesmo princípio de comunicação entre os níveis:
-
-| Comunicação | Informação confirmada |
-|---|---|
-| Estado para Federação | Recebimento da compensação estadual enviada pela Federação |
-| Município para Estado | Recebimento e aplicação dos novos estoques municipais |
-| Município para Estado | Consulta da situação de uma transmição de atendimento |
-
-A confirmação enviada pelo Estado à Federação não depende da conclusão da distribuição municipal. A Federação acompanha somente o recebimento de sua compensação pelos Estados ativos. O Estado, por sua vez, controla separadamente as confirmações dos seus Municípios e o estado de cada transmição de atendimento.
-
----
-
-## Estrutura de Arquivos
+## Estrutura de arquivos
 
 - **`federacao/`:** implementação específica do servidor de Federação.
 - **`estado/`:** implementação específica do Estado.
 - **`municipio/`:** implementação específica do processo municipal e sua interface.
-- **`comum/socket.c` e `.h`** abrem e conectam os sockets TCP entre Federação e Estado.
-- **`comum/mensagens_binarias.c` e `.h`** definem os tipos de mensagem, codificam os campos binários e tratam os quadros TCP e o CRC32.
-- **`comum/rpc.c` e `.h`** implementam as chamadas ONC RPC entre Estado e Município.
-- **`comum/persistencia_arquivos.c` e `.h`** leem e gravam os arquivos binários usados para retomar a execução.
-- **`comum/variaveis_gerais.c` e `.h`** reúnem os códigos de serviço, as cotas iniciais, as funções de identificação e a função que prepara os sinais de encerramento.
+- **`comum/socket.c` e `.h`:** abrem e conectam os sockets TCP entre Federação e Estado.
+- **`comum/mensagens_binarias.c` e `.h`:** definem os tipos de mensagem, codificam os campos binários e tratam os quadros TCP e o CRC32.
+- **`comum/rpc.c` e `.h`:** implementam as chamadas ONC RPC entre Estado e Município.
+- **`comum/persistencia_arquivos.c` e `.h`:** leem e gravam os arquivos binários usados para retomar a execução.
+- **`comum/variaveis_gerais.c` e `.h`:** reúnem os códigos de serviço, as cotas iniciais, as funções de identificação e a função que prepara os sinais de encerramento.
 - **`data/`:** persistência dos dados de execução do sistema, incluindo as pilhas, os vetores fixos, as obrigações pendentes, os históricos de transmições e os estados das compensações.
 - **`usuarios/`:** arquivos `.csv` que representam os usuários acessando o sistema.
-- **`demo/Makefile`** compila o sistema.
-- **[`demo/execucao_demo.md`](demo/execucao_demo.md)** reúne os comandos de compilação e execução.
+- **`demo/`:** `Makefile` que compila e executa o sistema localmente (veja [Como executar](#como-executar)), além dos executáveis, dados persistentes e `logs/` exclusivos da demo.

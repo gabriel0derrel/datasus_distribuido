@@ -15,9 +15,10 @@ void rpc_atender(void);
 void rpc_fechar_copia(void); // fecha cópia herdada e preserva registro do pai
 void rpc_encerrar(void);
 int rpc_chamar(uint32_t programa, uint32_t procedimento, const void *pedido, uint32_t tamanho_pedido, void *resposta, uint32_t tamanho_resposta, unsigned int segundos);
-int rpc_abrir_cliente(uint16_t porta);
-int rpc_enviar(int descritor, uint32_t id_chamada, uint32_t programa, uint32_t procedimento, const void *pedido, uint32_t tamanho_pedido);
+// O descritor recebe resultados pelo poll e deve ser fechado pelo chamador.
+int rpc_abrir_cliente(uint32_t programa, uint16_t porta, unsigned int segundos);
+int rpc_enviar(int descritor, uint32_t procedimento, const void *pedido, uint32_t tamanho_pedido);
 // 1 resposta esperada, 0 aguardando, -1 erro
-int rpc_receber(int descritor, uint32_t id_chamada, void *resposta, uint32_t tamanho_resposta);
+int rpc_receber(int descritor, void *resposta, uint32_t tamanho_resposta);
 
 #endif

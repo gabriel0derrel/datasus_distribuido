@@ -14,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PRAZO_RPC_MS 5000
+#define PRAZO_RPC_SEGUNDOS 5u
 #define INTERVALO_TENTATIVA_MS 1000
 #define INTERVALO_VERIFICAR_ESTADO_MS 100
 
@@ -217,13 +217,13 @@ static struct transmicao_municipal *localizar_transmicao(struct dados_municipio 
     return NULL;
 }
 
-static int enviar_requisicao(int cliente, uint32_t id_chamada, uint32_t programa_estado, const struct transmicao_municipal *transmicao, uint16_t municipio_id_global) {
+static int enviar_requisicao(int cliente, const struct transmicao_municipal *transmicao, uint16_t municipio_id_global) {
     uint8_t corpo[15];
     escrever_u32(corpo, transmicao->id_transmicao);
     escrever_u64(corpo + 4, transmicao->id_usuario); // carrega a origem do usuário no id
     corpo[12] = transmicao->servico;
     escrever_u16(corpo + 13, municipio_id_global);
-    return rpc_enviar(cliente, id_chamada, programa_estado, MSG_PEDIDO_MUNICIPAL, corpo, sizeof(corpo));
+    return rpc_enviar(cliente, MSG_PEDIDO_MUNICIPAL, corpo, sizeof(corpo));
 }
 
 static int aplicar_estoques(uint16_t municipio_id_global, const struct quadro *requisicao, struct dados_municipio *dados, const char *caminho_estoque, uint8_t confirmacao[11]) {
@@ -274,11 +274,11 @@ static int atender_rpc_municipio(uint32_t procedimento, const uint8_t *pedido, u
     return aplicar_estoques(contexto_rpc.municipio, &mensagem, contexto_rpc.dados, contexto_rpc.caminho, resposta);
 }
 
-static int consultar_transmicao(int cliente, uint32_t id_chamada, uint32_t programa_estado, uint32_t id_transmicao, uint16_t municipio_id_global) {
+static int consultar_transmicao(int cliente, uint32_t id_transmicao, uint16_t municipio_id_global) {
     uint8_t corpo[6];
     escrever_u32(corpo, id_transmicao);
     escrever_u16(corpo + 4, municipio_id_global);
-    return rpc_enviar(cliente, id_chamada, programa_estado, MSG_CONSULTA_TRANSMICAO, corpo, sizeof(corpo));
+    return rpc_enviar(cliente, MSG_CONSULTA_TRANSMICAO, corpo, sizeof(corpo));
 }
 
 static int concluir_transmicao(struct dados_municipio *dados, uint32_t id_transmicao, uint8_t situacao, uint16_t motivo_rejeicao, const char *caminho_estoque) {
@@ -422,10 +422,9 @@ static int64_t tempo_ms(void) {
     return (int64_t)agora.tv_sec * 1000 + agora.tv_nsec / 1000000;
 }
 
-static int processar_eventos(int cliente, int sinais, uint32_t programa_estado, pid_t pid_estado, uint16_t municipio_id_global, struct dados_municipio *dados, const char *caminho_estoque) {
+static int processar_eventos(int cliente, int sinais, pid_t pid_estado, uint16_t municipio_id_global, struct dados_municipio *dados, const char *caminho_estoque) {
     const size_t total_envios = dados->quantidade_fila;
     size_t enviados = 0u;
-    uint32_t id_chamada = (uint32_t)getpid();
     uint32_t id_transmicao = 0u;
     int64_t proximo_evento = 0;
     int aguardando = 0;
@@ -436,29 +435,23 @@ static int processar_eventos(int cliente, int sinais, uint32_t programa_estado, 
         int enviando = enviados < total_envios;
         if (agora < 0)
             return -1;
-        if (dados->quantidade_fila > 0u && agora >= proximo_evento) {
-            if (aguardando) { // prazo da resposta esgotado
-                aguardando = 0;
-                proximo_evento = agora + INTERVALO_TENTATIVA_MS;
-            } else {
-                id_transmicao = dados->fila[enviando ? enviados : 0u]; // envia todos antes de consultar
-                struct transmicao_municipal *transmicao = localizar_transmicao(dados, id_transmicao);
-                if (transmicao == NULL) {
-                    errno = EINVAL;
-                    return -1;
-                }
-                ++id_chamada; // cada chamada rpc tem id próprio e reutiliza a transmição
-                int resultado = enviando ? enviar_requisicao(cliente, id_chamada, programa_estado, transmicao, municipio_id_global) : consultar_transmicao(cliente, id_chamada, programa_estado, id_transmicao, municipio_id_global);
-                aguardando = resultado == 0;
-                // agenda o prazo da resposta ou a próxima tentativa
-                proximo_evento = agora + (aguardando ? PRAZO_RPC_MS : INTERVALO_TENTATIVA_MS);
+        if (!aguardando && dados->quantidade_fila > 0u && agora >= proximo_evento) {
+            id_transmicao = dados->fila[enviando ? enviados : 0u]; // envia todos antes de consultar
+            struct transmicao_municipal *transmicao = localizar_transmicao(dados, id_transmicao);
+            if (transmicao == NULL) {
+                errno = EINVAL;
+                return -1;
             }
+            int resultado = enviando ? enviar_requisicao(cliente, transmicao, municipio_id_global) : consultar_transmicao(cliente, id_transmicao, municipio_id_global);
+            aguardando = resultado == 0;
+            if (!aguardando)
+                proximo_evento = agora + INTERVALO_TENTATIVA_MS;
         }
         // limita o poll ao prazo do próximo pedido
-        if (dados->quantidade_fila > 0u && proximo_evento - agora < espera)
+        if (!aguardando && dados->quantidade_fila > 0u && proximo_evento - agora < espera)
             espera = (int)(proximo_evento - agora);
         // sinais, reposições e respostas
-        struct pollfd eventos[] = { {sinais, POLLIN, 0}, {rpc_descritor(), POLLIN, 0}, {aguardando ? cliente : -1, POLLIN, 0} };
+        struct pollfd eventos[] = { {sinais, POLLIN, 0}, {rpc_descritor(), POLLIN, 0}, {cliente, POLLIN, 0} };
         int prontos = poll(eventos, 3u, espera);
         if (prontos < 0 && errno != EINTR) // só abandona o laço em falha real
             return -1;
@@ -468,14 +461,14 @@ static int processar_eventos(int cliente, int sinais, uint32_t programa_estado, 
             return 0;
         if ((eventos[1].revents & POLLIN) != 0) // atende reposição enquanto espera resposta
             rpc_atender();
-        if ((eventos[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 || (eventos[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 || (eventos[2].revents & POLLNVAL) != 0) {
+        if (((eventos[0].revents | eventos[1].revents | eventos[2].revents) & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
             errno = EIO;
             return -1;
         }
-        if (eventos[2].revents == 0)
+        if ((eventos[2].revents & POLLIN) == 0)
             continue;
         uint8_t resposta[7];
-        int recebido = rpc_receber(cliente, id_chamada, resposta, sizeof(resposta));
+        int recebido = rpc_receber(cliente, resposta, sizeof(resposta));
         if (recebido == 0) // continua esperando a resposta da chamada atual
             continue;
         aguardando = 0;
@@ -525,7 +518,7 @@ int executar_municipio(int canal_pronto, uint8_t codigo_estado, uint16_t porta_r
         liberar_dados(&dados);
         return 1;
     }
-    int cliente = rpc_abrir_cliente(porta_rpc_estado);
+    int cliente = rpc_abrir_cliente(RPC_PROGRAMA_ESTADO(codigo_estado), porta_rpc_estado, PRAZO_RPC_SEGUNDOS);
     if (cliente >= 0 && write(canal_pronto, &pronto, 1u) == 1) // avisa ao estado que pode prosseguir
         resultado = 0;
     if (resultado < 0)
@@ -534,7 +527,7 @@ int executar_municipio(int canal_pronto, uint8_t codigo_estado, uint16_t porta_r
     if (resultado == 0) {
         resultado = consumir_csv(codigo_estado, codigo_municipio, &dados, caminho_csv, caminho_estoque);
         if (resultado == 0)
-            resultado = processar_eventos(cliente, sinais, RPC_PROGRAMA_ESTADO(codigo_estado), pid_estado, codigo_municipio, &dados, caminho_estoque);
+            resultado = processar_eventos(cliente, sinais, pid_estado, codigo_municipio, &dados, caminho_estoque);
         if (resultado < 0)
             perror("Falha no processamento municipal");
     }

@@ -22,8 +22,10 @@ uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho) {
         unsigned int bit;
         crc ^= dados[indice]; // xor incorpora o próximo byte
         for (bit = 0; bit < 8u; ++bit) {
-            uint32_t mascara = (uint32_t)-(int32_t)(crc & 1u); // bit baixo vira máscara cheia ou 0
-            crc = (crc >> 1u) ^ (UINT32_C(0xedb88320) & mascara); // aplica o polinômio se o bit era 1
+            if ((crc & 1u) != 0u)
+                crc = (crc >> 1u) ^ UINT32_C(0xedb88320);
+            else
+                crc >>= 1u;
         }
     }
     return crc ^ UINT32_C(0xffffffff);
