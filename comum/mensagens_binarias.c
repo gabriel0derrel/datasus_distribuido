@@ -14,6 +14,7 @@
 #define TAMANHO_CABECALHO_QUADRO 10u
 #define TAMANHO_CRC 4u
 
+/* Calcula CRC32 para verificar a integridade de cada quadro enviado. */
 uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho) {
     uint32_t crc = UINT32_C(0xffffffff);
     uint32_t indice;
@@ -29,6 +30,7 @@ uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho) {
     return crc ^ UINT32_C(0xffffffff);
 }
 
+/* Repete a escrita até enviar todos os bytes do quadro ou ocorrer um erro. */
 static int escrever_tudo(int descritor, const uint8_t *dados, size_t tamanho) {
     size_t total = 0;
 
@@ -49,6 +51,7 @@ static int escrever_tudo(int descritor, const uint8_t *dados, size_t tamanho) {
 }
 
 /* 1: leitura completa, 0: EOF antes de qualquer byte, -1: falha/truncamento. */
+/* Repete a leitura até completar o tamanho esperado dentro do timeout. */
 static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho, int64_t limite_ms) {
     size_t total = 0;
 
@@ -93,23 +96,28 @@ static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho, int64_t limit
     return 1;
 }
 
+/* Decodifica um inteiro de 16 bits em ordem de rede. */
 uint16_t ler_u16(const uint8_t *dados) {
     return (uint16_t)(((uint16_t)dados[0] << 8u) | (uint16_t)dados[1]);
 }
 
+/* Decodifica um inteiro de 32 bits em ordem de rede. */
 uint32_t ler_u32(const uint8_t *dados) {
     return ((uint32_t)dados[0] << 24u) | ((uint32_t)dados[1] << 16u) | ((uint32_t)dados[2] << 8u) | (uint32_t)dados[3];
 }
 
+/* Decodifica um inteiro de 64 bits em ordem de rede. */
 uint64_t ler_u64(const uint8_t *dados) {
     return ((uint64_t)ler_u32(dados) << 32u) | (uint64_t)ler_u32(dados + 4);
 }
 
+/* Codifica um inteiro de 16 bits em ordem de rede. */
 void escrever_u16(uint8_t *dados, uint16_t valor) {
     dados[0] = (uint8_t)(valor >> 8u);
     dados[1] = (uint8_t)valor;
 }
 
+/* Codifica um inteiro de 32 bits em ordem de rede. */
 void escrever_u32(uint8_t *dados, uint32_t valor) {
     dados[0] = (uint8_t)(valor >> 24u);
     dados[1] = (uint8_t)(valor >> 16u);
@@ -117,11 +125,13 @@ void escrever_u32(uint8_t *dados, uint32_t valor) {
     dados[3] = (uint8_t)valor;
 }
 
+/* Codifica um inteiro de 64 bits em ordem de rede. */
 void escrever_u64(uint8_t *dados, uint64_t valor) {
     escrever_u32(dados, (uint32_t)(valor >> 32u));
     escrever_u32(dados + 4, (uint32_t)valor);
 }
 
+/* Monta o cabeçalho, anexa o CRC32 e envia um quadro binário TCP. */
 int enviar_quadro(int descritor, uint8_t tipo, const void *corpo, uint32_t tamanho) {
     uint8_t *quadro;
     uint32_t tamanho_conteudo;
@@ -152,6 +162,7 @@ int enviar_quadro(int descritor, uint8_t tipo, const void *corpo, uint32_t taman
     return resultado;
 }
 
+/* Lê um quadro, valida tamanho, assinatura e CRC32 e devolve o corpo. */
 int receber_quadro(int descritor, struct quadro *quadro_recebido) {
     uint8_t cabecalho[TAMANHO_CABECALHO_QUADRO];
     uint8_t *conteudo;
@@ -223,6 +234,7 @@ int receber_quadro(int descritor, struct quadro *quadro_recebido) {
     return 1;
 }
 
+/* Libera a memória do corpo recebido e limpa o descritor de quadro. */
 void liberar_quadro(struct quadro *quadro_recebido) {
     if (quadro_recebido == NULL)
         return;

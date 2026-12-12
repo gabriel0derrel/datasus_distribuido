@@ -14,6 +14,7 @@
 
 #define TEMPO_CONEXAO_MS 1000
 
+/* Tenta conectar um socket TCP respeitando o tempo limite configurado. */
 static int conectar_com_prazo(int descritor, const struct sockaddr *endereco, socklen_t tamanho_endereco) {
     struct pollfd evento;
     socklen_t tamanho_erro = sizeof(int);
@@ -52,6 +53,7 @@ static int conectar_com_prazo(int descritor, const struct sockaddr *endereco, so
     return 0;
 }
 
+/* Vincula o socket TCP a um endereço local quando o processo fornece uma porta. */
 static int vincular_origem(int descritor, int familia, const char *endereco, uint16_t porta) {
     struct addrinfo criterios = {0}, *enderecos, *atual;
     char servico[6];
@@ -78,6 +80,7 @@ static int vincular_origem(int descritor, int familia, const char *endereco, uin
     return resultado;
 }
 
+/* Cria um socket TCP configurado para servidor ou cliente. */
 static int abrir_socket(const char *endereco, uint16_t porta, int servidor, int fila_espera, const char *origem, uint16_t porta_origem) {
     struct addrinfo criterios;
     struct addrinfo *enderecos = NULL;
@@ -122,14 +125,17 @@ static int abrir_socket(const char *endereco, uint16_t porta, int servidor, int 
     return descritor;
 }
 
+/* Abre e vincula o ponto TCP usado pela Federação ou por um Estado. */
 int abrir_servidor_tcp(const char *endereco, uint16_t porta, int fila_espera) {
     return abrir_socket(endereco, porta, 1, fila_espera, NULL, 0u);
 }
 
+/* Cria uma conexão TCP cliente para enviar registros ou mensagens. */
 int conectar_tcp(const char *endereco, uint16_t porta, const char *origem, uint16_t porta_origem) {
     return abrir_socket(endereco, porta, 0, 0, origem, porta_origem);
 }
 
+/* Separa HOST:PORTA em dois campos usados pelas funções de rede. */
 int separar_endereco_e_porta(const char *texto, char *endereco, size_t capacidade_endereco, uint16_t *porta) {
     const char *separador;
     char *fim;

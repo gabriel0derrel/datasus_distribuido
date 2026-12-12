@@ -110,6 +110,7 @@ static int distribuir_cotas(struct dados_estado *dados, struct corte_mensal *cor
 static int atender_federacao(struct dados_estado *dados, struct corte_mensal *corte, uint8_t codigo_estado, int descritor_federacao, const struct quadro *requisicao);
 static void encerrar_municipios(struct municipio_local municipios[MUNICIPIOS_POR_ESTADO]);
 
+/* Ponto de entrada do Estado: processa argumentos, inicia persistência, RPC e Municípios. */
 int main(int argc, char *argv[]) {
     const char *endereco_bind = "0.0.0.0";
     const char *endereco_anunciado = "127.0.0.1";
@@ -127,6 +128,7 @@ int main(int argc, char *argv[]) {
     time_t proxima_tentativa = 0;
     unsigned int indice;
 
+    /* Inicialização: prepara o vetor de processos municipais filhos. */
     for (indice = 0; indice < MUNICIPIOS_POR_ESTADO; ++indice) {
         municipios[indice].pid = -1;
     }
@@ -134,6 +136,7 @@ int main(int argc, char *argv[]) {
     static const struct option opcoes[] = { {"id", required_argument, NULL, 'i'}, {"port", required_argument, NULL, 'p'}, {"federacao", required_argument, NULL, 'f'}, {"bind", required_argument, NULL, 'b'}, {"anunciar", required_argument, NULL, 'a'}, {"data-dir", required_argument, NULL, 'd'}, {"csv-dir", required_argument, NULL, 'c'}, {"help", no_argument, NULL, 'h'}, {NULL, 0, NULL, 0} };
     int opcao;
     opterr = 0;
+    /* Interpretação dos parâmetros: identifica porta, Federação e diretórios. */
     while ((opcao = getopt_long(argc, argv, "+", opcoes, NULL)) != -1) {
         if (opcao == 'i') {
             if (converter_uint(optarg, LIMITE_ESTADOS - 1u, &codigo_estado_lido) < 0)
@@ -166,6 +169,7 @@ int main(int argc, char *argv[]) {
 
     (void)signal(SIGPIPE, SIG_IGN);
 
+    /* Recuperação: restaura dados locais e a etapa não concluída do ciclo. */
     if (carregar_dados_estado(&dados, diretorio_dados, (uint8_t)codigo_estado_lido) < 0) {
         perror("Não foi possível carregar os dados do Estado");
         return 1;
@@ -208,6 +212,7 @@ int main(int argc, char *argv[]) {
 
     printf("Estado %lu em %s:%lu com %u Municípios.\n", codigo_estado_lido, endereco_bind, porta_estado_lida, MUNICIPIOS_POR_ESTADO);
     fflush(stdout);
+    /* Loop principal: mantém conexão com Federação, RPC e sinalizações em execução. */
     for (;;) {
         int resultado;
         if (corte.etapa == CICLO_COMPENSACAO_RECEBIDA && distribuir_cotas(&dados, &corte, (uint8_t)codigo_estado_lido) < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -255,12 +260,7 @@ int main(int argc, char *argv[]) {
     return 0;
 }
 
-static int comparar_transmicoes(const void *primeira, const void *segunda) {
-    uint32_t a = ((const struct transmicao_estado *)primeira)->id_transmicao;
-    uint32_t b = ((const struct transmicao_estado *)segunda)->id_transmicao;
-    return (a > b) - (a < b);
-}
-
+/* Converte uma opção textual em inteiro sem permitir formatos inválidos. */
 static int converter_uint(const char *texto, unsigned long maximo, unsigned long *valor) {
     char *fim;
     unsigned long convertido;
@@ -273,11 +273,13 @@ static int converter_uint(const char *texto, unsigned long maximo, unsigned long
     return 0;
 }
 
+/* Exibe a sintaxe das opções aceitas pelo processo Estado. */
 static int uso(const char *programa, int codigo_saida) {
     fprintf(stderr, "Uso: %s --id ID --federacao HOST:PORTA [opções]\n" "  --port PORTA          porta TCP deste Estado " "(padrão: 1800 + ID)\n" "  --bind ENDERECO       endereço local (padrão: 0.0.0.0)\n" "  --anunciar ENDERECO   endereço informado à Federação " "(padrão: 127.0.0.1)\n" "  --data-dir DIRETORIO  persistência (padrão: data)\n" "  --csv-dir DIRETORIO   CSVs de entrada (padrão: usuarios)\n", programa);
     return codigo_saida;
 }
 
+/* Persiste dívidas, compensações, histórico e fila em um único arquivo. */
 static int salvar_dados_completos(const struct dados_estado *dados) {
     struct cabecalho_dados_estado cabecalho = {0};
     cabecalho.versao = 3u;
@@ -290,6 +292,7 @@ static int salvar_dados_completos(const struct dados_estado *dados) {
     return salvar_colecoes(dados->caminho_completo, &cabecalho, sizeof(cabecalho), colecoes, 3u);
 }
 
+/* Carrega os dados persistidos do Estado e suas coleções auxiliares. */
 static int carregar_dados_completos(const char *caminho, struct dados_estado *dados) {
     struct cabecalho_dados_estado cabecalho = {0};
     cabecalho.versao = 3u;
@@ -305,11 +308,10 @@ static int carregar_dados_completos(const char *caminho, struct dados_estado *da
     dados->dividas_municipais = colecoes[0].registros;
     dados->historico = colecoes[1].registros;
     dados->fila = colecoes[2].registros;
-    if (dados->quantidade_historico > 0u)
-        qsort(dados->historico, dados->quantidade_historico, sizeof(*dados->historico), comparar_transmicoes);
     return 1;
 }
 
+/* Libera coleções carregadas e restaura o estado completo a partir do arquivo. */
 static int restaurar_dados_completos(struct dados_estado *dados) {
     free(dados->dividas_municipais);
     free(dados->historico);
@@ -329,6 +331,7 @@ static int restaurar_dados_completos(struct dados_estado *dados) {
     return 0;
 }
 
+/* Localiza os arquivos do Estado ou cria um estado inicial persistente. */
 static int carregar_dados_estado(struct dados_estado *dados, const char *diretorio_dados, uint8_t codigo_estado) {
     char diretorio_estado[PATH_MAX];
     int resultado;
@@ -347,6 +350,7 @@ static int carregar_dados_estado(struct dados_estado *dados, const char *diretor
     return resultado == 1 ? 0 : salvar_dados_completos(dados);
 }
 
+/* Conecta o Estado à Federação e envia seu cadastro pelo protocolo TCP. */
 static int registrar_na_federacao(const char *endereco_federacao, uint16_t porta_federacao, const char *endereco_bind, const char *endereco_anunciado, uint8_t codigo_estado, uint16_t porta_estado) {
     uint8_t corpo[4u + TAMANHO_ENDERECO];
     size_t tamanho_endereco = strlen(endereco_anunciado);
@@ -387,6 +391,7 @@ static int registrar_na_federacao(const char *endereco_federacao, uint16_t porta
     return descritor;
 }
 
+/* Cria os dez processos municipais associados ao Estado e aguarda seu registro RPC. */
 static int iniciar_municipios(struct municipio_local municipios[MUNICIPIOS_POR_ESTADO], uint8_t codigo_estado, int sinais, const char *diretorio_dados, const char *diretorio_csv) {
     char diretorio_municipios[PATH_MAX];
     pid_t pid_estado = getpid();
@@ -442,12 +447,14 @@ static int iniciar_municipios(struct municipio_local municipios[MUNICIPIOS_POR_E
     return 0;
 }
 
+/* Extrai Estado e Município do ID codificado do usuário e valida seus limites. */
 static int validar_origem(uint64_t id_usuario, uint8_t *estado_origem, uint16_t *municipio_origem) {
     *estado_origem = estado_usuario(id_usuario);
     *municipio_origem = municipio_usuario(id_usuario);
     return *municipio_origem < LIMITE_MUNICIPIOS && *municipio_origem / MUNICIPIOS_POR_ESTADO == *estado_origem;
 }
 
+/* Traduz um ID municipal global para sua posição local entre os dez Municípios. */
 static int indice_municipio_local(uint16_t municipio_id_global, uint8_t codigo_estado, unsigned int *indice) {
     unsigned int primeiro = (unsigned int)codigo_estado * MUNICIPIOS_POR_ESTADO;
     if (municipio_id_global < primeiro || municipio_id_global >= primeiro + MUNICIPIOS_POR_ESTADO)
@@ -456,6 +463,7 @@ static int indice_municipio_local(uint16_t municipio_id_global, uint8_t codigo_e
     return 0;
 }
 
+/* Incrementa ou cria uma dívida municipal interestadual agrupada por Município. */
 static int adicionar_divida_municipal(struct dados_estado *dados, uint8_t estado_origem, uint16_t municipio_origem, unsigned int servico) {
     size_t indice;
     struct divida_municipal *novas_dividas;
@@ -487,18 +495,18 @@ static int adicionar_divida_municipal(struct dados_estado *dados, uint8_t estado
     return 0;
 }
 
+/* Procura uma transmição no histórico por busca linear pelo identificador. */
 static size_t indice_transmicao_estado(const struct dados_estado *dados, uint32_t id_transmicao) {
-    size_t inicio = 0u, fim = dados->quantidade_historico;
-    while (inicio < fim) {
-        size_t meio = inicio + (fim - inicio) / 2u;
-        if (dados->historico[meio].id_transmicao < id_transmicao)
-            inicio = meio + 1u;
-        else
-            fim = meio;
+    size_t indice;
+
+    for (indice = 0u; indice < dados->quantidade_historico; ++indice) {
+        if (dados->historico[indice].id_transmicao == id_transmicao)
+            return indice;
     }
-    return inicio;
+    return dados->quantidade_historico;
 }
 
+/* Retorna o registro persistido de uma transmição ou indica que ela não existe. */
 static struct transmicao_estado *localizar_transmicao_estado(struct dados_estado *dados, uint32_t id_transmicao) {
     size_t indice = indice_transmicao_estado(dados, id_transmicao);
     if (indice < dados->quantidade_historico && dados->historico[indice].id_transmicao == id_transmicao)
@@ -506,6 +514,7 @@ static struct transmicao_estado *localizar_transmicao_estado(struct dados_estado
     return NULL;
 }
 
+/* Insere o identificador no final da fila FIFO de atendimentos pendentes. */
 static int enfileirar_transmicao(struct dados_estado *dados, uint32_t id_transmicao) {
     uint32_t *nova_fila;
     if (dados->quantidade_fila == SIZE_MAX / sizeof(*nova_fila)) {
@@ -520,6 +529,7 @@ static int enfileirar_transmicao(struct dados_estado *dados, uint32_t id_transmi
     return 0;
 }
 
+/* Registra uma nova dívida entre Municípios ou Estados conforme a origem do usuário. */
 static int registrar_atendimento(struct dados_estado *dados, uint8_t codigo_estado, uint16_t codigo_municipio_servidor, uint64_t id_usuario, enum servico tipo_servico) {
     uint8_t estado_origem;
     uint16_t municipio_origem;
@@ -557,6 +567,7 @@ static int registrar_atendimento(struct dados_estado *dados, uint8_t codigo_esta
     return 0;
 }
 
+/* Processa atendimentos pendentes em ordem de chegada quando o ciclo não está ativo. */
 static int processar_fila_transmicoes(struct dados_estado *dados, uint8_t codigo_estado, int ciclo_ativo) {
     while (!ciclo_ativo && dados->quantidade_fila > 0u) {
         uint32_t id_transmicao = dados->fila[0];
@@ -583,6 +594,7 @@ static int processar_fila_transmicoes(struct dados_estado *dados, uint8_t codigo
     return 0;
 }
 
+/* Remove acumuladores temporários após confirmar o encerramento do ciclo municipal. */
 static int finalizar_ciclo_estado(struct dados_estado *dados, struct corte_mensal *corte, uint8_t codigo_estado) {
     unsigned int indice;
     unsigned int servico;
@@ -618,6 +630,7 @@ static int finalizar_ciclo_estado(struct dados_estado *dados, struct corte_mensa
     return processar_fila_transmicoes(dados, codigo_estado, 0);
 }
 
+/* Recebe uma requisição RPC municipal e retorna imediatamente uma situação persistida. */
 static int atender_municipio(struct dados_estado *dados, uint16_t codigo_municipio, const struct quadro *requisicao, uint8_t resposta[7]) {
     if (requisicao->tamanho < sizeof(uint32_t)) {
         errno = EPROTO;
@@ -675,6 +688,7 @@ static int atender_municipio(struct dados_estado *dados, uint16_t codigo_municip
     return -1;
 }
 
+/* Despacha chamadas RPC recebidas para pedido ou consulta de transmição. */
 static int atender_rpc_estado(uint32_t procedimento, const uint8_t *pedido, uint32_t tamanho_pedido, uint8_t *resposta, uint32_t *tamanho_resposta) {
     unsigned int indice;
     uint16_t municipio;
@@ -692,6 +706,7 @@ static int atender_rpc_estado(uint32_t procedimento, const uint8_t *pedido, uint
     return atender_municipio(contexto_rpc.dados, municipio, &requisicao, resposta);
 }
 
+/* Calcula estoque e obrigação de um Município pela regra fixa de compensação mensal. */
 static int calcular_saldo_municipal(const struct corte_mensal *corte, unsigned int indice, unsigned int servico, int64_t *estoque, uint64_t *obrigacao) {
     int64_t interno = corte->compensacoes.saldo_interno[indice][servico];
     /* Os outros três termos são int32_t e cabem juntos em int64_t. */
@@ -706,6 +721,7 @@ static int calcular_saldo_municipal(const struct corte_mensal *corte, unsigned i
     return 0;
 }
 
+/* Faz uma subtração com proteção contra estouro aritmético. */
 static int subtrair_saldo(int64_t atual, int64_t anterior, int64_t *resultado) {
     if ((anterior > 0 && atual < INT64_MIN + anterior) || (anterior < 0 && atual > INT64_MAX + anterior)) {
         errno = ERANGE;
@@ -715,6 +731,7 @@ static int subtrair_saldo(int64_t atual, int64_t anterior, int64_t *resultado) {
     return 0;
 }
 
+/* Carrega a etapa persistida da compensação mensal deste Estado. */
 static int carregar_ciclo(struct corte_mensal *corte, const char *diretorio_dados, uint8_t codigo_estado) {
     char caminho[PATH_MAX];
     int resultado;
@@ -738,6 +755,7 @@ static int carregar_ciclo(struct corte_mensal *corte, const char *diretorio_dado
     return resultado == 0 ? salvar_arquivo(corte->caminho, corte, sizeof(*corte)) : 0;
 }
 
+/* Monta o relatório que será enviado à Federação no início do ciclo mensal. */
 static int criar_relatorio_estado(const struct dados_estado *dados, const struct corte_mensal *corte, uint8_t codigo_estado, uint8_t **relatorio, uint32_t *tamanho_relatorio) {
     size_t cabecalho = 9u + TAMANHO_VETOR_DIVIDAS * 4u + QUANTIDADE_SERVICOS * 8u + 4u;
     size_t quantidade = dados->quantidade_dividas_municipais;
@@ -774,6 +792,7 @@ static int criar_relatorio_estado(const struct dados_estado *dados, const struct
     return 0;
 }
 
+/* Distribui os novos estoques aos Municípios e aguarda suas confirmações. */
 static int distribuir_cotas(struct dados_estado *dados, struct corte_mensal *corte, uint8_t codigo_estado) {
     unsigned int indice;
     unsigned int servico;
@@ -848,6 +867,7 @@ static int distribuir_cotas(struct dados_estado *dados, struct corte_mensal *cor
     return finalizar_ciclo_estado(dados, corte, codigo_estado);
 }
 
+/* Trata solicitações e compensações recebidas pela conexão da Federação. */
 static int atender_federacao(struct dados_estado *dados, struct corte_mensal *corte, uint8_t codigo_estado, int descritor_federacao, const struct quadro *requisicao) {
     if (requisicao->tipo == MSG_SOLICITACAO_RELATORIO && requisicao->tamanho == 8u) {
         uint8_t *relatorio = NULL;
@@ -940,6 +960,7 @@ static int atender_federacao(struct dados_estado *dados, struct corte_mensal *co
     return -1;
 }
 
+/* Aguarda o término dos processos municipais filhos ao encerrar o Estado. */
 static void encerrar_municipios(struct municipio_local municipios[MUNICIPIOS_POR_ESTADO]) {
     unsigned int indice;
     for (indice = 0; indice < MUNICIPIOS_POR_ESTADO; ++indice)

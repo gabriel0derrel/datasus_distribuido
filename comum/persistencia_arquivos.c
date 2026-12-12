@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <unistd.h>
 
+/* Repete a escrita de arquivo até persistir todos os bytes. */
 static int escrever_tudo(int descritor, const unsigned char *dados, size_t tamanho) {
     size_t total = 0;
 
@@ -30,6 +31,7 @@ static int escrever_tudo(int descritor, const unsigned char *dados, size_t taman
     return 0;
 }
 
+/* Repete a leitura de arquivo até obter todos os bytes esperados. */
 static int ler_tudo(int descritor, unsigned char *dados, size_t tamanho) {
     size_t total = 0;
 
@@ -49,6 +51,7 @@ static int ler_tudo(int descritor, unsigned char *dados, size_t tamanho) {
     return 0;
 }
 
+/* Cria um diretório recursivamente quando necessário para a persistência. */
 int criar_diretorio(const char *caminho) {
     char copia[PATH_MAX];
     size_t tamanho;
@@ -77,6 +80,7 @@ int criar_diretorio(const char *caminho) {
     return 0;
 }
 
+/* Lê integralmente um arquivo já aberto e devolve seu conteúdo. */
 static int ler_arquivo_aberto(int descritor, unsigned char **conteudo, size_t *tamanho) {
     struct stat informacoes;
 
@@ -93,6 +97,7 @@ static int ler_arquivo_aberto(int descritor, unsigned char **conteudo, size_t *t
     return ler_tudo(descritor, *conteudo, *tamanho);
 }
 
+/* Abre um arquivo binário e lê todo o seu conteúdo em memória. */
 int carregar_arquivo(const char *caminho, unsigned char **dados, size_t *tamanho) {
     unsigned char *conteudo = NULL;
     size_t tamanho_conteudo = 0u;
@@ -121,6 +126,7 @@ int carregar_arquivo(const char *caminho, unsigned char **dados, size_t *tamanho
     return 1;
 }
 
+/* Carrega um registro somente se o arquivo tiver exatamente o tamanho informado. */
 int carregar_arquivo_exato(const char *caminho, void *dados, size_t tamanho) {
     unsigned char *conteudo;
     size_t tamanho_conteudo;
@@ -144,6 +150,7 @@ int carregar_arquivo_exato(const char *caminho, void *dados, size_t tamanho) {
     return 1;
 }
 
+/* Salva um registro binário substituindo o arquivo anterior de forma segura. */
 int salvar_arquivo(const char *caminho, const void *dados, size_t tamanho) {
     char temporario[PATH_MAX];
     int descritor;
@@ -182,6 +189,7 @@ int salvar_arquivo(const char *caminho, const void *dados, size_t tamanho) {
     return 0;
 }
 
+/* Calcula o tamanho total de um cabeçalho mais suas coleções persistidas. */
 static int calcular_tamanho(size_t cabecalho, const struct arquivo *colecoes, size_t quantidade, size_t *tamanho) {
     *tamanho = cabecalho;
     for (size_t i = 0; i < quantidade; ++i) {
@@ -195,6 +203,7 @@ static int calcular_tamanho(size_t cabecalho, const struct arquivo *colecoes, si
     return 0;
 }
 
+/* Salva um cabeçalho fixo e várias coleções em um mesmo arquivo binário. */
 int salvar_colecoes(const char *caminho, const void *cabecalho, size_t tamanho_cabecalho, const struct arquivo *colecoes, size_t quantidade) {
     size_t tamanho, posicao = tamanho_cabecalho;
     unsigned char *conteudo;
@@ -217,6 +226,7 @@ int salvar_colecoes(const char *caminho, const void *cabecalho, size_t tamanho_c
     return resultado;
 }
 
+/* Valida o formato e separa cabeçalho e coleções de um arquivo carregado. */
 static int decodificar_colecoes(const unsigned char *conteudo, size_t tamanho, void *cabecalho, size_t tamanho_cabecalho, int validar_versao, struct arquivo *colecoes, size_t quantidade) {
     size_t esperado, posicao = tamanho_cabecalho;
 
@@ -244,6 +254,7 @@ static int decodificar_colecoes(const unsigned char *conteudo, size_t tamanho, v
     return 0;
 }
 
+/* Abre um arquivo composto e restaura cabeçalho e coleções persistidas. */
 int carregar_colecoes(const char *caminho, void *cabecalho, size_t tamanho_cabecalho, int validar_versao, struct arquivo *colecoes, size_t quantidade) {
     unsigned char *conteudo;
     size_t tamanho;
@@ -273,6 +284,7 @@ struct registros {
     uint64_t quantidade;
 };
 
+/* Persiste uma quantidade variável de registros de tamanho fixo. */
 int salvar_registros(const char *caminho, const void *registros, size_t quantidade, size_t tamanho_registro) {
     struct registros cabecalho = {1u, tamanho_registro, quantidade};
     struct arquivo colecao = { &cabecalho.quantidade, tamanho_registro, (void *)registros };
@@ -283,6 +295,7 @@ int salvar_registros(const char *caminho, const void *registros, size_t quantida
     return salvar_colecoes(caminho, &cabecalho, sizeof(cabecalho), &colecao, 1u);
 }
 
+/* Recupera registros de tamanho fixo de um arquivo dedicado. */
 int carregar_registros(const char *caminho, void **registros, size_t *quantidade, size_t tamanho_registro) {
     if (caminho == NULL || registros == NULL || quantidade == NULL || tamanho_registro == 0u) {
         errno = EINVAL;

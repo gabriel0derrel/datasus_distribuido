@@ -21,16 +21,19 @@ static SVCXPRT *servidor;
 static uint32_t programa_servidor;
 static atendimento_rpc atender_pedido;
 
+/* Define a codificação binária usada para cada pedido ou resposta RPC. */
 static bool_t xdr_mensagem(XDR *xdr, struct mensagem_rpc *mensagem) {
     return xdr_u_int(xdr, &mensagem->tamanho) && mensagem->tamanho <= RPC_TAMANHO_MAXIMO && xdr_opaque(xdr, mensagem->corpo, mensagem->tamanho) && xdr_u_int(xdr, &mensagem->crc);
 }
 
+/* XDR vazio usado em respostas que não precisam carregar dados. */
 static bool_t xdr_vazio(XDR *xdr, void *dados) {
     (void)xdr;
     (void)dados;
     return 1;
 }
 
+/* Recebe uma chamada RPC, decodifica os dados e seleciona o atendimento. */
 static void despachar(struct svc_req *pedido, SVCXPRT *transporte) {
     struct mensagem_rpc entrada = {0}, saida = {0};
 
@@ -51,6 +54,7 @@ static void despachar(struct svc_req *pedido, SVCXPRT *transporte) {
     (void)svc_freeargs(transporte, (xdrproc_t)xdr_mensagem, (char *)&entrada);
 }
 
+/* Registra o programa RPC no processo local e prepara o descritor de atendimento. */
 int rpc_iniciar(uint32_t programa, atendimento_rpc atender) {
     servidor = svcudp_create(RPC_ANYSOCK);
     if (servidor == NULL) {
@@ -70,24 +74,29 @@ int rpc_iniciar(uint32_t programa, atendimento_rpc atender) {
     return 0;
 }
 
+/* Retorna o descritor que deve ser observado pelo poll do processo. */
 int rpc_descritor(void) {
     return servidor == NULL ? -1 : servidor->xp_sock;
 }
 
+/* Retorna a porta RPC reservada ao processo atual. */
 uint16_t rpc_porta(void) {
     return servidor == NULL ? 0u : servidor->xp_port;
 }
 
+/* Processa as chamadas RPC já prontas no descritor local. */
 void rpc_atender(void) {
     svc_getreq_common(rpc_descritor());
 }
 
+/* Fecha cópias desnecessárias de descritores RPC em processos filhos. */
 void rpc_fechar_copia(void) {
     if (servidor != NULL)
         svc_destroy(servidor);
     servidor = NULL;
 }
 
+/* Remove o registro RPC e libera os recursos do servidor. */
 void rpc_encerrar(void) {
     if (servidor != NULL) {
         struct sockaddr_in endereco = {0};
@@ -99,6 +108,7 @@ void rpc_encerrar(void) {
     rpc_fechar_copia();
 }
 
+/* Executa uma chamada RPC síncrona com timeout em segundos. */
 int rpc_chamar(uint32_t programa, uint32_t procedimento, const void *pedido, uint32_t tamanho_pedido, void *resposta, uint32_t tamanho_resposta, unsigned int segundos) {
     struct mensagem_rpc entrada = {0}, saida = {0};
     struct timeval limite = {(time_t)segundos, 0};
@@ -127,6 +137,7 @@ int rpc_chamar(uint32_t programa, uint32_t procedimento, const void *pedido, uin
     return 0;
 }
 
+/* Abre o canal local usado por um Município para conversar com seu Estado. */
 int rpc_abrir_cliente(uint16_t porta) {
     struct sockaddr_in endereco = {.sin_family = AF_INET, .sin_port = htons(porta), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     if (porta == 0u) {
@@ -145,6 +156,7 @@ int rpc_abrir_cliente(uint16_t porta) {
     return descritor;
 }
 
+/* Envia uma chamada assíncrona e associa-a ao identificador de transmição. */
 int rpc_enviar(int descritor, uint32_t id_chamada, uint32_t programa, uint32_t procedimento, const void *pedido, uint32_t tamanho_pedido) {
     char datagrama[RPC_DATAGRAMA_MAXIMO];
     struct rpc_msg chamada = {0};
@@ -177,6 +189,7 @@ int rpc_enviar(int descritor, uint32_t id_chamada, uint32_t programa, uint32_t p
     return send(descritor, datagrama, tamanho, 0) < 0 ? -1 : 0;
 }
 
+/* Recebe uma resposta RPC e confere se ela pertence à chamada esperada. */
 int rpc_receber(int descritor, uint32_t id_chamada, void *resposta, uint32_t tamanho_resposta) {
     uint8_t datagrama[RPC_DATAGRAMA_MAXIMO];
     char verificador[MAX_AUTH_BYTES];

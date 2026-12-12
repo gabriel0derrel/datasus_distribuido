@@ -103,6 +103,7 @@ static int receber_registro_estado(int servidor, const char *caminho_dados, stru
 static int executar_ciclo(const char *diretorio, const char *caminho_dados, struct dados_federacao *dados, struct estado_conectado conexoes[LIMITE_ESTADOS], struct divida_estadual **pilha_estadual, size_t *quantidade_estadual, struct divida_municipal_recebida **pilha_municipal, size_t *quantidade_municipal);
 static int receber_mensagem_estado(const char *diretorio, const char *caminho_dados, struct dados_federacao *dados, unsigned int estado, struct estado_conectado conexoes[LIMITE_ESTADOS], struct divida_estadual **pilha_estadual, size_t *quantidade_estadual, struct divida_municipal_recebida **pilha_municipal, size_t *quantidade_municipal);
 
+/* Ponto de entrada da Federação: abre TCP, persiste o ciclo e coordena os Estados. */
 int main(int argc, char *argv[]) {
     const char *endereco_bind = "0.0.0.0";
     const char *diretorio_dados = "data/federacao";
@@ -117,12 +118,14 @@ int main(int argc, char *argv[]) {
     unsigned int indice;
     int servidor;
 
+    /* Inicialização: marca todas as posições de Estado como desconectadas. */
     memset(conexoes, 0, sizeof(conexoes));
     for (indice = 0; indice < LIMITE_ESTADOS; ++indice)
         conexoes[indice].descritor = -1;
     static const struct option opcoes[] = { {"bind", required_argument, NULL, 'b'}, {"port", required_argument, NULL, 'p'}, {"data-dir", required_argument, NULL, 'd'}, {"help", no_argument, NULL, 'h'}, {NULL, 0, NULL, 0} };
     int opcao;
     opterr = 0;
+    /* Interpretação dos parâmetros: lê endereço, porta e diretório persistente. */
     while ((opcao = getopt_long(argc, argv, "+", opcoes, NULL)) != -1) {
         if (opcao == 'b') {
             endereco_bind = optarg;
@@ -153,6 +156,7 @@ int main(int argc, char *argv[]) {
     }
     (void)signal(SIGPIPE, SIG_IGN);
 
+    /* Preparação: restaura ciclo, relatórios e pilhas recebidas anteriormente. */
     int sinais = abrir_sinais_encerramento();
     if (sinais < 0) {
         perror("Não foi possível monitorar os sinais da Federação");
@@ -166,6 +170,7 @@ int main(int argc, char *argv[]) {
     }
     printf("Federação ouvindo em %s:%lu; ciclo mensal a cada 5 minutos.\n", endereco_bind, porta);
     fflush(stdout);
+    /* Loop principal: observa novas conexões, Estados, mensalidade e encerramento. */
     for (;;) {
         struct pollfd descritores[LIMITE_ESTADOS + 2u];
         int espera;
@@ -230,6 +235,7 @@ int main(int argc, char *argv[]) {
     return 0;
 }
 
+/* Converte argumentos numéricos da linha de comando com limites seguros. */
 static int converter_uint(const char *texto, unsigned long maximo, unsigned long *valor) {
     char *fim;
     unsigned long convertido;
@@ -242,11 +248,13 @@ static int converter_uint(const char *texto, unsigned long maximo, unsigned long
     return 0;
 }
 
+/* Exibe o uso básico do servidor da Federação. */
 static int uso(const char *programa, int codigo_saida) {
     fprintf(stderr, "Uso: %s [--bind ENDERECO] [--port PORTA] [--data-dir DIRETORIO]\n", programa);
     return codigo_saida;
 }
 
+/* Carrega o estado persistente da Federação ou cria o primeiro ciclo. */
 static int carregar_dados(const char *caminho, struct dados_federacao *dados) {
     int resultado = carregar_arquivo_exato(caminho, dados, sizeof(*dados));
 
@@ -265,6 +273,7 @@ static int carregar_dados(const char *caminho, struct dados_federacao *dados) {
     return 0;
 }
 
+/* Monta o caminho completo de um arquivo persistente de pilha. */
 static int caminho_pilha(const char *diretorio, char *destino, size_t tamanho, const char *nome) {
     if (snprintf(destino, tamanho, "%s/%s", diretorio, nome) >= (int)tamanho) {
         errno = ENAMETOOLONG;
@@ -273,6 +282,7 @@ static int caminho_pilha(const char *diretorio, char *destino, size_t tamanho, c
     return 0;
 }
 
+/* Monta o caminho da compensação persistida de um Estado específico. */
 static int caminho_compensacao(const char *diretorio, char *destino, size_t tamanho, unsigned int estado) {
     if (snprintf(destino, tamanho, "%s/compensacao_estado_%u.bin", diretorio, estado) >= (int)tamanho) {
         errno = ENAMETOOLONG;
@@ -281,6 +291,7 @@ static int caminho_compensacao(const char *diretorio, char *destino, size_t tama
     return 0;
 }
 
+/* Configura limites de espera para envio e recebimento em sockets TCP. */
 static int configurar_prazo_socket(int descritor, time_t segundos) {
     struct timeval limite;
     limite.tv_sec = segundos;
@@ -290,6 +301,7 @@ static int configurar_prazo_socket(int descritor, time_t segundos) {
     return 0;
 }
 
+/* Fecha a conexão de um Estado e limpa seu descritor conectado. */
 static void desconectar_estado(struct estado_conectado conexoes[LIMITE_ESTADOS], unsigned int codigo_estado) {
     if (conexoes[codigo_estado].descritor >= 0)
         close(conexoes[codigo_estado].descritor);
@@ -297,6 +309,7 @@ static void desconectar_estado(struct estado_conectado conexoes[LIMITE_ESTADOS],
     conexoes[codigo_estado].descritor = -1;
 }
 
+/* Adiciona um registro bilateral interestadual à coleção em memória. */
 static int adicionar_divida_estadual(struct divida_estadual **pilha, size_t *quantidade, const struct divida_estadual *registro) {
     struct divida_estadual *nova_pilha;
     if (*quantidade == SIZE_MAX / sizeof(*nova_pilha)) {
@@ -311,6 +324,7 @@ static int adicionar_divida_estadual(struct divida_estadual **pilha, size_t *qua
     return 0;
 }
 
+/* Adiciona uma dívida municipal recebida à coleção em memória. */
 static int adicionar_divida_municipal(struct divida_municipal_recebida **pilha, size_t *quantidade, const struct divida_municipal_recebida *registro) {
     struct divida_municipal_recebida *nova_pilha;
     if (*quantidade == SIZE_MAX / sizeof(*nova_pilha)) {
@@ -325,6 +339,7 @@ static int adicionar_divida_municipal(struct divida_municipal_recebida **pilha, 
     return 0;
 }
 
+/* Persiste as dívidas estaduais e municipais acumuladas no ciclo. */
 static int salvar_pilhas(const char *diretorio, const struct divida_estadual *pilha_estadual, size_t quantidade_estadual, const struct divida_municipal_recebida *pilha_municipal, size_t quantidade_municipal) {
     char caminho[PATH_MAX];
 
@@ -335,6 +350,7 @@ static int salvar_pilhas(const char *diretorio, const struct divida_estadual *pi
     return 0;
 }
 
+/* Recupera as pilhas persistidas de dívidas da Federação. */
 static int carregar_pilhas(const char *diretorio, struct divida_estadual **pilha_estadual, size_t *quantidade_estadual, struct divida_municipal_recebida **pilha_municipal, size_t *quantidade_municipal) {
     char caminho[PATH_MAX];
 
@@ -345,6 +361,7 @@ static int carregar_pilhas(const char *diretorio, struct divida_estadual **pilha
     return 0;
 }
 
+/* Inicia um novo ciclo mensal e marca quais Estados participam. */
 static int reiniciar_ciclo(const char *caminho_dados, struct dados_federacao *dados) {
     unsigned int estado;
     uint32_t participantes = 0u;
@@ -391,12 +408,14 @@ static int reiniciar_ciclo(const char *caminho_dados, struct dados_federacao *da
     return salvar_arquivo(caminho_dados, dados, sizeof(*dados));
 }
 
+/* Solicita ao Estado participante o relatório de dívidas do ciclo atual. */
 static int solicitar_relatorio(struct estado_conectado conexoes[LIMITE_ESTADOS], unsigned int estado, uint64_t id_ciclo) {
     uint8_t corpo[8];
     escrever_u64(corpo, id_ciclo);
     return enviar_quadro(conexoes[estado].descritor, MSG_SOLICITACAO_RELATORIO, corpo, sizeof(corpo));
 }
 
+/* Confere se as dívidas municipais somadas correspondem às dívidas estaduais. */
 static int validar_relatorio(uint8_t remetente, const int32_t dividas[TAMANHO_VETOR_DIVIDAS], const struct divida_municipal_relatorio *registros, size_t quantidade) {
     uint64_t totais[TAMANHO_VETOR_DIVIDAS] = {0};
     size_t indice;
@@ -437,6 +456,7 @@ static int validar_relatorio(uint8_t remetente, const int32_t dividas[TAMANHO_VE
     return 0;
 }
 
+/* Decodifica, valida e persiste o relatório enviado por um Estado. */
 static int receber_relatorio(const struct quadro *resposta, const char *diretorio, const char *caminho_dados, struct dados_federacao *dados, unsigned int estado, struct divida_estadual **pilha_estadual, size_t *quantidade_estadual, struct divida_municipal_recebida **pilha_municipal, size_t *quantidade_municipal) {
     struct relatorio_persistente relatorio = {{0}};
     struct divida_municipal_relatorio *registros = NULL;
@@ -554,6 +574,7 @@ static int receber_relatorio(const struct quadro *resposta, const char *diretori
     return salvar_arquivo(caminho_dados, dados, sizeof(*dados));
 }
 
+/* Verifica se todos os Estados participantes já enviaram seus relatórios. */
 static int relatorios_completos(const struct dados_federacao *dados) {
     unsigned int estado;
     for (estado = 0; estado < LIMITE_ESTADOS; ++estado)
@@ -562,6 +583,7 @@ static int relatorios_completos(const struct dados_federacao *dados) {
     return 1;
 }
 
+/* Soma uma quantidade com proteção contra ultrapassagem de inteiro. */
 static int somar_quantidade(int64_t *soma, uint64_t valor) {
     if (valor > INT64_MAX || *soma > INT64_MAX - (int64_t)valor) {
         errno = ERANGE;
@@ -571,6 +593,7 @@ static int somar_quantidade(int64_t *soma, uint64_t valor) {
     return 0;
 }
 
+/* Agrupa débitos municipais pelo Município devedor de um Estado. */
 static int agrupar_dividas_municipais(const struct dados_federacao *dados, const struct divida_municipal_recebida *pilha, size_t quantidade_pilha, unsigned int estado_devedor, struct divida_agrupada **agrupadas, size_t *quantidade_agrupadas) {
     size_t indice;
     *agrupadas = NULL;
@@ -608,6 +631,7 @@ static int agrupar_dividas_municipais(const struct dados_federacao *dados, const
     return 0;
 }
 
+/* Calcula o estoque estadual, déficit e débitos municipais destinados ao Estado. */
 static int criar_compensacao(const char *diretorio, const char *caminho_dados, struct dados_federacao *dados, struct divida_estadual *pilha_estadual, size_t quantidade_estadual, struct divida_municipal_recebida *pilha_municipal, size_t quantidade_municipal, unsigned int estado) {
     char caminho[PATH_MAX];
     struct divida_agrupada *agrupadas = NULL;
@@ -705,6 +729,7 @@ static int criar_compensacao(const char *diretorio, const char *caminho_dados, s
     return salvar_arquivo(caminho_dados, dados, sizeof(*dados));
 }
 
+/* Recupera uma compensação já calculada e persistida para um Estado. */
 static int carregar_compensacao(const char *caminho, uint8_t **dados, uint32_t *tamanho) {
     unsigned char *conteudo = NULL;
     size_t tamanho_conteudo;
@@ -721,6 +746,7 @@ static int carregar_compensacao(const char *caminho, uint8_t **dados, uint32_t *
     return 0;
 }
 
+/* Registra a confirmação recebida de um Estado e verifica o fim do ciclo. */
 static int marcar_compensacao_recebida(const char *diretorio, struct dados_federacao *dados, struct divida_estadual *pilha_estadual, size_t quantidade_estadual, struct divida_municipal_recebida *pilha_municipal, size_t quantidade_municipal, unsigned int estado) {
     size_t indice;
     for (indice = 0; indice < quantidade_estadual; ++indice) {
@@ -740,6 +766,7 @@ static int marcar_compensacao_recebida(const char *diretorio, struct dados_feder
     return salvar_pilhas(diretorio, pilha_estadual, quantidade_estadual, pilha_municipal, quantidade_municipal);
 }
 
+/* Reenvia ou envia pela primeira vez a compensação calculada ao Estado. */
 static int enviar_compensacao(const char *diretorio, const char *caminho_dados, struct dados_federacao *dados, struct estado_conectado conexoes[LIMITE_ESTADOS], unsigned int estado) {
     char caminho[PATH_MAX];
     uint8_t *corpo = NULL;
@@ -760,6 +787,7 @@ static int enviar_compensacao(const char *diretorio, const char *caminho_dados, 
     return salvar_arquivo(caminho_dados, dados, sizeof(*dados));
 }
 
+/* Verifica se todos os Estados participantes confirmaram o recebimento. */
 static int ciclo_completo(const struct dados_federacao *dados) {
     unsigned int estado;
     for (estado = 0; estado < LIMITE_ESTADOS; ++estado)
@@ -768,6 +796,7 @@ static int ciclo_completo(const struct dados_federacao *dados) {
     return 1;
 }
 
+/* Encerra o ciclo completo e limpa somente acumuladores temporários. */
 static int finalizar_ciclo(const char *diretorio, const char *caminho_dados, struct dados_federacao *dados, struct divida_estadual **pilha_estadual, size_t *quantidade_estadual, struct divida_municipal_recebida **pilha_municipal, size_t *quantidade_municipal) {
     memset(dados->dividas_estaduais, 0, sizeof(dados->dividas_estaduais));
     /* Os controles individuais preservam também os ciclos dos inativos. */
@@ -796,6 +825,7 @@ static int finalizar_ciclo(const char *diretorio, const char *caminho_dados, str
     return 0;
 }
 
+/* Aceita a conexão de um Estado cadastrado e associa seu identificador. */
 static int receber_registro_estado(int servidor, const char *caminho_dados, struct dados_federacao *dados, struct estado_conectado conexoes[LIMITE_ESTADOS], unsigned int *codigo_estado) {
     struct sockaddr_storage origem;
     socklen_t tamanho_origem = sizeof(origem);
@@ -840,6 +870,7 @@ static int receber_registro_estado(int servidor, const char *caminho_dados, stru
     return 1;
 }
 
+/* Coordena solicitações, cálculos, envios e confirmações do ciclo mensal. */
 static int executar_ciclo(const char *diretorio, const char *caminho_dados, struct dados_federacao *dados, struct estado_conectado conexoes[LIMITE_ESTADOS], struct divida_estadual **pilha_estadual, size_t *quantidade_estadual, struct divida_municipal_recebida **pilha_municipal, size_t *quantidade_municipal) {
     unsigned int estado;
     int prazo_encerrado;
@@ -885,6 +916,7 @@ static int executar_ciclo(const char *diretorio, const char *caminho_dados, stru
     return 0;
 }
 
+/* Decodifica e despacha uma mensagem recebida de um Estado pela conexão TCP. */
 static int receber_mensagem_estado(const char *diretorio, const char *caminho_dados, struct dados_federacao *dados, unsigned int estado, struct estado_conectado conexoes[LIMITE_ESTADOS], struct divida_estadual **pilha_estadual, size_t *quantidade_estadual, struct divida_municipal_recebida **pilha_municipal, size_t *quantidade_municipal) {
     struct quadro mensagem;
     int resultado = -1;

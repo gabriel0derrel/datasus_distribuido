@@ -53,6 +53,7 @@ static struct {
     uint16_t municipio;
 } contexto_rpc;
 
+/* Garante espaço no histórico antes de registrar uma nova transmição. */
 static int reservar_historico(struct dados_municipio *dados) {
     size_t nova_capacidade;
     struct transmicao_municipal *novo;
@@ -72,6 +73,7 @@ static int reservar_historico(struct dados_municipio *dados) {
     return 0;
 }
 
+/* Garante espaço na fila FIFO local antes de inserir um atendimento pendente. */
 static int reservar_fila(struct dados_municipio *dados) {
     size_t nova_capacidade;
     uint32_t *novo;
@@ -91,6 +93,7 @@ static int reservar_fila(struct dados_municipio *dados) {
     return 0;
 }
 
+/* Persiste estoque, reservas, sequências, histórico e fila do Município. */
 static int salvar_dados(const char *caminho, struct dados_municipio *dados) {
     dados->estado.quantidade_historico = dados->quantidade_historico;
     dados->estado.quantidade_fila = dados->quantidade_fila;
@@ -98,6 +101,7 @@ static int salvar_dados(const char *caminho, struct dados_municipio *dados) {
     return salvar_colecoes(caminho, &dados->estado, sizeof(dados->estado), colecoes, 2u);
 }
 
+/* Remove espaços das extremidades de um campo lido do arquivo CSV. */
 static char *aparar_espacos(char *texto) {
     char *fim = texto;
 
@@ -114,6 +118,7 @@ static char *aparar_espacos(char *texto) {
     return texto;
 }
 
+/* Converte o código 0 ou 1 do CSV no serviço consulta ou vacina. */
 static int interpretar_servico(char *texto, enum servico *servico) {
     char *limpo = aparar_espacos(texto);
 
@@ -128,6 +133,7 @@ static int interpretar_servico(char *texto, enum servico *servico) {
     return -1;
 }
 
+/* Confere se Estado e Município extraídos do usuário formam um município válido. */
 static int validar_id_usuario(uint64_t id_usuario) {
     uint8_t estado_origem = estado_usuario(id_usuario);
     uint16_t municipio_origem = municipio_usuario(id_usuario);
@@ -135,6 +141,7 @@ static int validar_id_usuario(uint64_t id_usuario) {
     return municipio_origem < LIMITE_MUNICIPIOS && municipio_origem / MUNICIPIOS_POR_ESTADO == estado_origem;
 }
 
+/* Valida a consistência entre estoque, histórico e fila persistidos. */
 static int validar_dados_municipais(const struct dados_municipio *dados, uint16_t municipio_id_global) {
     int64_t reservas[QUANTIDADE_SERVICOS] = {0};
     size_t indice_fila = 0u;
@@ -169,6 +176,7 @@ static int validar_dados_municipais(const struct dados_municipio *dados, uint16_
     return 0;
 }
 
+/* Carrega ou inicializa o arquivo persistente individual do Município. */
 static int carregar_dados(const char *caminho, uint16_t municipio_id_global, struct dados_municipio *dados) {
     memset(dados, 0, sizeof(*dados));
     struct arquivo colecoes[] = { {&dados->estado.quantidade_historico, sizeof(*dados->historico), NULL}, {&dados->estado.quantidade_fila, sizeof(*dados->fila), NULL} };
@@ -204,12 +212,14 @@ static int carregar_dados(const char *caminho, uint16_t municipio_id_global, str
     return 0;
 }
 
+/* Libera as coleções dinâmicas usadas pelo Município. */
 static void liberar_dados(struct dados_municipio *dados) {
     free(dados->historico);
     free(dados->fila);
     memset(dados, 0, sizeof(*dados));
 }
 
+/* Localiza uma transmição pelo identificador dentro do histórico. */
 static struct transmicao_municipal *localizar_transmicao(struct dados_municipio *dados, uint32_t id_transmicao) {
     uint32_t sequencia = id_transmicao & MASCARA_SEQUENCIA_TRANSMICAO;
     if (sequencia > 0u && sequencia <= dados->quantidade_historico && dados->historico[sequencia - 1u].id_transmicao == id_transmicao)
@@ -217,6 +227,7 @@ static struct transmicao_municipal *localizar_transmicao(struct dados_municipio 
     return NULL;
 }
 
+/* Envia ao Estado uma solicitação assíncrona de atendimento via RPC. */
 static int enviar_requisicao(int cliente, uint32_t id_chamada, uint32_t programa_estado, const struct transmicao_municipal *transmicao, uint16_t municipio_id_global) {
     uint8_t corpo[15];
     escrever_u32(corpo, transmicao->id_transmicao);
@@ -226,6 +237,7 @@ static int enviar_requisicao(int cliente, uint32_t id_chamada, uint32_t programa
     return rpc_enviar(cliente, id_chamada, programa_estado, MSG_PEDIDO_MUNICIPAL, corpo, sizeof(corpo));
 }
 
+/* Substitui os estoques recebidos do Estado e mantém transmições pendentes. */
 static int aplicar_estoques(uint16_t municipio_id_global, const struct quadro *requisicao, struct dados_municipio *dados, const char *caminho_estoque, uint8_t confirmacao[11]) {
     uint64_t id_ciclo;
     uint64_t estoque_consultas;
@@ -264,6 +276,7 @@ static int aplicar_estoques(uint16_t municipio_id_global, const struct quadro *r
     return 0;
 }
 
+/* Trata a reposição RPC enviada pelo Estado a este Município. */
 static int atender_rpc_municipio(uint32_t procedimento, const uint8_t *pedido, uint32_t tamanho, uint8_t *resposta, uint32_t *tamanho_resposta) {
     struct quadro mensagem = {(uint8_t)procedimento, tamanho, (uint8_t *)pedido};
     if (procedimento != MSG_REPOSICAO_MUNICIPAL)
@@ -272,6 +285,7 @@ static int atender_rpc_municipio(uint32_t procedimento, const uint8_t *pedido, u
     return aplicar_estoques(contexto_rpc.municipio, &mensagem, contexto_rpc.dados, contexto_rpc.caminho, resposta);
 }
 
+/* Consulta o Estado para saber se uma transmição foi concluída ou rejeitada. */
 static int consultar_transmicao(int cliente, uint32_t id_chamada, uint32_t programa_estado, uint32_t id_transmicao, uint16_t municipio_id_global) {
     uint8_t corpo[6];
     escrever_u32(corpo, id_transmicao);
@@ -279,6 +293,7 @@ static int consultar_transmicao(int cliente, uint32_t id_chamada, uint32_t progr
     return rpc_enviar(cliente, id_chamada, programa_estado, MSG_CONSULTA_TRANSMICAO, corpo, sizeof(corpo));
 }
 
+/* Aplica uma conclusão definitiva ao estoque disponível e à reserva pendente. */
 static int concluir_transmicao(struct dados_municipio *dados, uint32_t id_transmicao, uint8_t situacao, uint16_t motivo_rejeicao, const char *caminho_estoque) {
     struct transmicao_municipal *transmicao = localizar_transmicao(dados, id_transmicao);
 
@@ -304,6 +319,7 @@ static int concluir_transmicao(struct dados_municipio *dados, uint32_t id_transm
     return salvar_dados(caminho_estoque, dados);
 }
 
+/* Valida uma linha da massa de teste e extrai usuário e serviço. */
 static int interpretar_linha_csv(char *linha, uint16_t municipio_id_global, uint64_t numero_linha, uint64_t *id_usuario, enum servico *servico) {
     char *separador;
     char *texto_id;
@@ -338,6 +354,7 @@ static int interpretar_linha_csv(char *linha, uint16_t municipio_id_global, uint
     return 1;
 }
 
+/* Gera uma transmição, reserva uma unidade e adiciona-a ao histórico e à fila. */
 static int reservar_atendimento(struct dados_municipio *dados, uint16_t municipio_id_global, uint64_t id_usuario, enum servico servico) {
     struct transmicao_municipal transmicao;
 
@@ -359,6 +376,7 @@ static int reservar_atendimento(struct dados_municipio *dados, uint16_t municipi
     return 0;
 }
 
+/* Processa uma solicitação da massa de teste respeitando estoque e reservas. */
 static int processar_linha_csv(uint8_t codigo_estado, uint16_t municipio_id_global, struct dados_municipio *dados, const char *caminho_estoque, char *linha, uint64_t numero_linha) {
     uint64_t id_usuario;
     enum servico servico;
@@ -382,6 +400,7 @@ static int processar_linha_csv(uint8_t codigo_estado, uint16_t municipio_id_glob
     return 0;
 }
 
+/* Percorre o arquivo CSV deste Município a partir da última linha persistida. */
 static int consumir_csv(uint8_t codigo_estado, uint16_t municipio_id_global, struct dados_municipio *dados, const char *caminho_csv, const char *caminho_estoque) {
     FILE *arquivo;
     char *linha = NULL;
@@ -410,6 +429,7 @@ static int consumir_csv(uint8_t codigo_estado, uint16_t municipio_id_global, str
     return 0;
 }
 
+/* Obtém o tempo monotônico em milissegundos para controlar tentativas RPC. */
 static int64_t tempo_ms(void) {
     struct timespec agora;
     if (clock_gettime(CLOCK_MONOTONIC, &agora) < 0)
@@ -417,6 +437,7 @@ static int64_t tempo_ms(void) {
     return (int64_t)agora.tv_sec * 1000 + agora.tv_nsec / 1000000;
 }
 
+/* Executa o ciclo assíncrono de envio, consulta e confirmação das transmições. */
 static int processar_eventos(int cliente, int sinais, uint32_t programa_estado, pid_t pid_estado, uint16_t municipio_id_global, struct dados_municipio *dados, const char *caminho_estoque) {
     const size_t total_envios = dados->quantidade_fila;
     size_t enviados = 0u;
@@ -425,6 +446,7 @@ static int processar_eventos(int cliente, int sinais, uint32_t programa_estado, 
     int64_t proximo_evento = 0;
     int aguardando = 0;
 
+    /* Ciclo assíncrono: envia pendências, consulta resultados e processa respostas. */
     while (getppid() == pid_estado) {
         int64_t agora = tempo_ms();
         int espera = INTERVALO_VERIFICAR_ESTADO_MS;
@@ -486,11 +508,13 @@ static int processar_eventos(int cliente, int sinais, uint32_t programa_estado, 
     return 0;
 }
 
+/* Ponto de execução de um processo municipal: inicia RPC, CSV e comunicação. */
 int executar_municipio(int canal_pronto, uint8_t codigo_estado, uint16_t porta_rpc_estado, uint16_t codigo_municipio, pid_t pid_estado, const char *caminho_csv, const char *caminho_estoque) {
     struct dados_municipio dados;
     uint8_t pronto = 1u;
     int resultado = -1;
 
+    /* Inicialização: prepara sinais, persistência e registro RPC deste Município. */
     int sinais = abrir_sinais_encerramento();
     if (sinais < 0) {
         perror("Não foi possível monitorar os sinais do Município");
