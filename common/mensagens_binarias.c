@@ -1,4 +1,4 @@
-#include "protocol.h"
+#include "mensagens_binarias.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -15,8 +15,7 @@
 #define FRAME_HEADER_SIZE 10u
 #define CRC_SIZE 4u
 
-uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho)
-{
+uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho) {
     uint32_t crc = UINT32_C(0xffffffff);
     uint32_t indice;
 
@@ -31,8 +30,7 @@ uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho)
     return crc ^ UINT32_C(0xffffffff);
 }
 
-static int escrever_tudo(int descritor, const uint8_t *dados, size_t tamanho)
-{
+static int escrever_tudo(int descritor, const uint8_t *dados, size_t tamanho) {
     size_t total = 0;
 
     while (total < tamanho) {
@@ -52,9 +50,7 @@ static int escrever_tudo(int descritor, const uint8_t *dados, size_t tamanho)
 }
 
 /* 1: leitura completa, 0: EOF antes de qualquer byte, -1: falha/truncamento. */
-static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho,
-                    int64_t limite_ms)
-{
+static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho, int64_t limite_ms) {
     size_t total = 0;
 
     while (total < tamanho) {
@@ -66,8 +62,7 @@ static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho,
         if (limite_ms != 0) {
             if (clock_gettime(CLOCK_MONOTONIC, &agora) < 0)
                 return -1;
-            int64_t restante = limite_ms -
-                ((int64_t)agora.tv_sec * 1000 + agora.tv_nsec / 1000000);
+            int64_t restante = limite_ms - ((int64_t)agora.tv_sec * 1000 + agora.tv_nsec / 1000000);
             if (restante <= 0) {
                 errno = ETIMEDOUT;
                 return -1;
@@ -99,45 +94,36 @@ static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho,
     return 1;
 }
 
-uint16_t read_u16(const uint8_t *dados)
-{
+uint16_t read_u16(const uint8_t *dados) {
     return (uint16_t)(((uint16_t)dados[0] << 8u) | (uint16_t)dados[1]);
 }
 
-uint32_t read_u32(const uint8_t *dados)
-{
-    return ((uint32_t)dados[0] << 24u) | ((uint32_t)dados[1] << 16u) |
-           ((uint32_t)dados[2] << 8u) | (uint32_t)dados[3];
+uint32_t read_u32(const uint8_t *dados) {
+    return ((uint32_t)dados[0] << 24u) | ((uint32_t)dados[1] << 16u) | ((uint32_t)dados[2] << 8u) | (uint32_t)dados[3];
 }
 
-uint64_t read_u64(const uint8_t *dados)
-{
+uint64_t read_u64(const uint8_t *dados) {
     return ((uint64_t)read_u32(dados) << 32u) | (uint64_t)read_u32(dados + 4);
 }
 
-void write_u16(uint8_t *dados, uint16_t valor)
-{
+void write_u16(uint8_t *dados, uint16_t valor) {
     dados[0] = (uint8_t)(valor >> 8u);
     dados[1] = (uint8_t)valor;
 }
 
-void write_u32(uint8_t *dados, uint32_t valor)
-{
+void write_u32(uint8_t *dados, uint32_t valor) {
     dados[0] = (uint8_t)(valor >> 24u);
     dados[1] = (uint8_t)(valor >> 16u);
     dados[2] = (uint8_t)(valor >> 8u);
     dados[3] = (uint8_t)valor;
 }
 
-void write_u64(uint8_t *dados, uint64_t valor)
-{
+void write_u64(uint8_t *dados, uint64_t valor) {
     write_u32(dados, (uint32_t)(valor >> 32u));
     write_u32(dados + 4, (uint32_t)valor);
 }
 
-int send_frame(int descritor, uint8_t tipo, const void *corpo,
-                  uint32_t tamanho)
-{
+int send_frame(int descritor, uint8_t tipo, const void *corpo, uint32_t tamanho) {
     uint8_t *quadro;
     uint32_t tamanho_payload;
     size_t tamanho_total;
@@ -158,8 +144,7 @@ int send_frame(int descritor, uint8_t tipo, const void *corpo,
     quadro[4] = PROTOCOL_VERSION;
     quadro[5] = tipo;
     write_u32(quadro + 6, tamanho_payload);
-    write_u32(quadro + FRAME_HEADER_SIZE,
-               calcular_crc32((const uint8_t *)corpo, tamanho));
+    write_u32(quadro + FRAME_HEADER_SIZE, calcular_crc32((const uint8_t *)corpo, tamanho));
     if (tamanho > 0u)
         memcpy(quadro + FRAME_HEADER_SIZE + CRC_SIZE, corpo, tamanho);
 
@@ -168,8 +153,7 @@ int send_frame(int descritor, uint8_t tipo, const void *corpo,
     return resultado;
 }
 
-int recv_frame(int descritor, struct frame *quadro_recebido)
-{
+int recv_frame(int descritor, struct frame *quadro_recebido) {
     uint8_t cabecalho[FRAME_HEADER_SIZE];
     uint8_t *payload;
     uint32_t tamanho_payload;
@@ -186,8 +170,7 @@ int recv_frame(int descritor, struct frame *quadro_recebido)
     if (timeout.tv_sec != 0 || timeout.tv_usec != 0) {
         if (clock_gettime(CLOCK_MONOTONIC, &agora) < 0)
             return -1;
-        limite_ms = ((int64_t)agora.tv_sec + timeout.tv_sec) * 1000 +
-                    agora.tv_nsec / 1000000 + (timeout.tv_usec + 999) / 1000;
+        limite_ms = ((int64_t)agora.tv_sec + timeout.tv_sec) * 1000 + agora.tv_nsec / 1000000 + (timeout.tv_usec + 999) / 1000;
     }
 
     if (quadro_recebido == NULL) {
@@ -199,15 +182,13 @@ int recv_frame(int descritor, struct frame *quadro_recebido)
     resultado = ler_tudo(descritor, cabecalho, sizeof(cabecalho), limite_ms);
     if (resultado <= 0)
         return resultado;
-    if (read_u32(cabecalho) != FRAME_MAGIC ||
-        cabecalho[4] != PROTOCOL_VERSION) {
+    if (read_u32(cabecalho) != FRAME_MAGIC || cabecalho[4] != PROTOCOL_VERSION) {
         errno = EPROTO;
         return -1;
     }
 
     tamanho_payload = read_u32(cabecalho + 6);
-    if (tamanho_payload < CRC_SIZE ||
-        tamanho_payload > MAX_FRAME_BODY_SIZE + CRC_SIZE) {
+    if (tamanho_payload < CRC_SIZE || tamanho_payload > MAX_FRAME_BODY_SIZE + CRC_SIZE) {
         errno = EMSGSIZE;
         return -1;
     }
@@ -243,8 +224,7 @@ int recv_frame(int descritor, struct frame *quadro_recebido)
     return 1;
 }
 
-void free_frame(struct frame *quadro_recebido)
-{
+void free_frame(struct frame *quadro_recebido) {
     if (quadro_recebido == NULL)
         return;
     free(quadro_recebido->body);

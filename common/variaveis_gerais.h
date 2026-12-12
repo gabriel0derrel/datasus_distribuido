@@ -1,5 +1,5 @@
-#ifndef DATASUS_MODEL_H
-#define DATASUS_MODEL_H
+#ifndef DATASUS_VARIAVEIS_GERAIS_H
+#define DATASUS_VARIAVEIS_GERAIS_H
 
 #include <stdint.h>
 
@@ -27,44 +27,31 @@ enum situacao_transacao {
 };
 
 /* Campos do ID, da esquerda para a direita: pessoa[46], estado[5], município[13]. */
-static inline uint8_t user_state_id(uint64_t user_id)
-{
+static inline uint8_t user_state_id(uint64_t user_id) {
     return (uint8_t)((user_id >> 13u) & 0x1fu);
 }
 
-static inline uint16_t user_municipality_id(uint64_t user_id)
-{
+static inline uint16_t user_municipality_id(uint64_t user_id) {
     return (uint16_t)(user_id & 0x1fffu);
 }
 
-static inline uint64_t make_user_id(uint64_t person_code, uint8_t state_id,
-                                    uint16_t municipality_id)
-{
-    return ((person_code & UINT64_C(0x3fffffffffff)) << 18u) |
-           (((uint64_t)state_id & UINT64_C(0x1f)) << 13u) |
-           ((uint64_t)municipality_id & UINT64_C(0x1fff));
+static inline uint64_t make_user_id(uint64_t person_code, uint8_t state_id, uint16_t municipality_id) {
+    return ((person_code & UINT64_C(0x3fffffffffff)) << 18u) | (((uint64_t)state_id & UINT64_C(0x1f)) << 13u) | ((uint64_t)municipality_id & UINT64_C(0x1fff));
 }
 
-static inline unsigned int debt_index(uint8_t state_id, enum servico service)
-{
+static inline unsigned int debt_index(uint8_t state_id, enum servico service) {
     return ((unsigned int)state_id * SERVICE_COUNT) + (unsigned int)service;
 }
 
-static inline uint32_t make_transaction_id(uint16_t municipio_global,
-                                           uint32_t sequencia)
-{
-    return (((uint32_t)municipio_global & UINT32_C(0x1fff))
-            << TRANSACTION_SEQUENCE_BITS) |
-           (sequencia & TRANSACTION_SEQUENCE_MASK);
+static inline uint32_t make_transaction_id(uint16_t municipio_global, uint32_t sequencia) {
+    return (((uint32_t)municipio_global & UINT32_C(0x1fff)) << TRANSACTION_SEQUENCE_BITS) | (sequencia & TRANSACTION_SEQUENCE_MASK);
 }
 
-static inline uint16_t transaction_municipality_id(uint32_t id_transacao)
-{
+static inline uint16_t transaction_municipality_id(uint32_t id_transacao) {
     return (uint16_t)(id_transacao >> TRANSACTION_SEQUENCE_BITS);
 }
 
-static inline uint32_t transaction_sequence(uint32_t id_transacao)
-{
+static inline uint32_t transaction_sequence(uint32_t id_transacao) {
     return id_transacao & TRANSACTION_SEQUENCE_MASK;
 }
 

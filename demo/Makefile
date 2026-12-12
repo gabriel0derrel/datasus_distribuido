@@ -9,7 +9,7 @@ LDFLAGS ?=
 
 BUILD_DIR := build
 OBJ_DIR := $(BUILD_DIR)/obj
-COMMON_SRC := common/protocol.c common/network.c common/persistence.c
+COMMON_SRC := common/mensagens_binarias.c common/socket.c common/persistencia_arquivos.c
 COMMON_OBJ := $(COMMON_SRC:%.c=$(OBJ_DIR)/%.o)
 
 .PHONY: all federacao estado-0 estado-1 logs reset clean

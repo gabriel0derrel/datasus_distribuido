@@ -1,5 +1,5 @@
-#ifndef DATASUS_PROTOCOL_H
-#define DATASUS_PROTOCOL_H
+#ifndef DATASUS_MENSAGENS_BINARIAS_H
+#define DATASUS_MENSAGENS_BINARIAS_H
 
 #include <stdint.h>
 

@@ -35,8 +35,8 @@ O ID do usuário é um `uint64_t` dividido em três campos:
 | 13 menos significativos | Município global de origem |
 
 O código extrai Estado e Município com deslocamentos e máscaras de bits,
-definidos em [`common/model.h`](../../common/model.h). O Município de origem é
-global: não deve ser confundido com o índice local de 0 a 9 usado para
+definidos em [`common/variaveis_gerais.h`](../../common/variaveis_gerais.h).
+O Município de origem é global: não deve ser confundido com o índice local de 0 a 9 usado para
 organizar os dez processos de um Estado.
 
 Na configuração demonstrativa, o ID global é calculado como
@@ -99,7 +99,7 @@ Cada pedido recebe um ID de transação de 32 bits:
 
 O contador é salvo antes do envio. Assim, reiniciar o processo não faz com que
 ele reutilize IDs anteriores. A composição e extração desses campos são
-definidas em [`common/model.h`](../../common/model.h).
+definidas em [`common/variaveis_gerais.h`](../../common/variaveis_gerais.h).
 
 Uma transação pode estar em um destes estados:
 
@@ -175,7 +175,7 @@ Se a validação falhar, o processo reporta erro em vez de continuar com
 contadores inconsistentes.
 
 Os arquivos são gravados por meio das rotinas de
-[`common/persistence.c`](../../common/persistence.c), que substituem o arquivo
+[`common/persistencia_arquivos.c`](../../common/persistencia_arquivos.c), que substituem o arquivo
 de forma atômica. Isso reduz o risco de deixar um estado parcialmente gravado
 em caso de interrupção.
 
@@ -204,5 +204,5 @@ Uma ordem útil para acompanhar o código é:
 Para uma demonstração local, a Federação, os Estados e os Municípios podem ser
 processos separados na mesma máquina. A comunicação RPC depende do `rpcbind` e
 das dependências ONC RPC indicadas em
-[`execucao.md`](../../execucao.md). Nesta implementação, o cliente RPC usa
+[`demo/execucao_demo.md`](../../demo/execucao_demo.md). Nesta implementação, o cliente RPC usa
 `127.0.0.1`; portanto, a conversa RPC é local à máquina.

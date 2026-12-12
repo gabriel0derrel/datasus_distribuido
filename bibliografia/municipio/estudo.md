@@ -89,10 +89,10 @@ Uma forma simples de entender o fluxo inteiro é acompanhar esta ordem:
 8. No ciclo mensal, recebe e salva os novos estoques e confirma ao Estado.
 
 Para testar na mesma máquina, o rpcbind precisa estar ativo antes de iniciar os
-programas. Depois, compile o projeto com make, inicie a Federação e então
+programas. Depois, compile o projeto com `make -C demo`, inicie a Federação e então
 inicie um Estado. O Estado cria os processos municipais e cada um lê o CSV
 correspondente ao seu ID. Os comandos completos e as opções estão em
-execucao.md, na raiz do projeto.
+[`demo/execucao_demo.md`](../../demo/execucao_demo.md).
 
 Ao estudar o código, é útil começar por executar_municipio para entender a
 ordem geral. Depois acompanhe consumir_csv e processar_linha_csv para ver como

@@ -727,8 +727,12 @@ A confirmação enviada pelo Estado à Federação não depende da conclusão da
 - **`federacao/`:** implementação específica do servidor de Federação.
 - **`estado/`:** implementação específica do Estado.
 - **`municipio/`:** implementação específica do processo municipal e sua interface.
-- **`common/`:** implementação do que é comum aos três níveis, incluindo definições conceituais das mensagens, identificadores de serviços (0 para consulta e 1 para vacina), identificadores de transação e rotinas de CRC32.
+- **`common/socket.c` e `.h`** abrem e conectam os sockets TCP entre Federação e Estado.
+- **`common/mensagens_binarias.c` e `.h`** definem os tipos de mensagem, codificam os campos binários e tratam os quadros TCP e o CRC32.
+- **`common/rpc.c` e `.h`** implementam as chamadas ONC RPC entre Estado e Município.
+- **`common/persistencia_arquivos.c` e `.h`** leem e gravam os arquivos binários usados para retomar a execução.
+- **`common/variaveis_gerais.h`** define os códigos de serviço, as cotas iniciais e a composição dos identificadores de usuários e transações.
 - **`data/`:** persistência dos dados de execução do sistema, incluindo as pilhas, os vetores fixos, as obrigações pendentes, os históricos de transações e os estados das compensações.
 - **`usuarios/`:** arquivos `.csv` que representam os usuários acessando o sistema.
-- **`Makefile`:** compilação do sistema.
-- **`execucao.md`:** instruções de compilação e execução.
+- **`demo/Makefile`** compila o sistema.
+- **[`demo/execucao_demo.md`](demo/execucao_demo.md)** reúne os comandos de compilação e execução.
