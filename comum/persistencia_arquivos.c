@@ -70,7 +70,7 @@ int criar_diretorio(const char *caminho) {
             continue;
         char caractere = copia[indice];
         copia[indice] = '\0';
-        if (copia[0] != '\0' && mkdir(copia, 0755) < 0 && errno != EEXIST)
+        if (copia[0] != '\0' && mkdir(copia, 0755) < 0 && errno != EEXIST) // aceita segmentos já existentes
             return -1;
         copia[indice] = caractere;
     }
@@ -105,9 +105,9 @@ int carregar_arquivo(const char *caminho, unsigned char **dados, size_t *tamanho
     }
     *dados = NULL;
     *tamanho = 0u;
-    descritor = open(caminho, O_RDONLY);
+    descritor = open(caminho, O_RDONLY); // lê sem modificar os dados salvos
     if (descritor < 0)
-        return errno == ENOENT ? 0 : -1;
+        return errno == ENOENT ? 0 : -1; // separa arquivo ausente de falha
     erro = ler_arquivo_aberto(descritor, &conteudo, &tamanho_conteudo) < 0 ? errno : 0;
     if (close(descritor) < 0 && erro == 0)
         erro = errno;
@@ -157,9 +157,11 @@ int salvar_arquivo(const char *caminho, const void *dados, size_t tamanho) {
         errno = ENAMETOOLONG;
         return -1;
     }
+    // prepara a gravação em arquivo temporário
     descritor = open(temporario, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (descritor < 0)
         return -1;
+    // sincroniza antes de publicar
     if (escrever_tudo(descritor, dados, tamanho) < 0 || fsync(descritor) < 0) {
         erro = errno;
         close(descritor);
@@ -173,7 +175,7 @@ int salvar_arquivo(const char *caminho, const void *dados, size_t tamanho) {
         errno = erro;
         return -1;
     }
-    if (rename(temporario, caminho) < 0) {
+    if (rename(temporario, caminho) < 0) { // substituição atômica
         erro = errno;
         unlink(temporario);
         errno = erro;
@@ -186,6 +188,7 @@ static int calcular_tamanho(size_t cabecalho, const struct arquivo *colecoes, si
     *tamanho = cabecalho;
     for (size_t i = 0; i < quantidade; ++i) {
         const struct arquivo *colecao = &colecoes[i];
+        // verifica estouro antes de multiplicar
         if (colecao->tamanho_registro == 0u || *colecao->quantidade > (SIZE_MAX - *tamanho) / colecao->tamanho_registro) {
             errno = EOVERFLOW;
             return -1;
@@ -196,7 +199,7 @@ static int calcular_tamanho(size_t cabecalho, const struct arquivo *colecoes, si
 }
 
 int salvar_colecoes(const char *caminho, const void *cabecalho, size_t tamanho_cabecalho, const struct arquivo *colecoes, size_t quantidade) {
-    size_t tamanho, posicao = tamanho_cabecalho;
+    size_t tamanho, posicao = tamanho_cabecalho; // coleções seguem o cabeçalho
     unsigned char *conteudo;
     int resultado;
 
@@ -224,10 +227,10 @@ static int decodificar_colecoes(const unsigned char *conteudo, size_t tamanho, v
         errno = EINVAL;
         return -1;
     }
-    memcpy(cabecalho, conteudo, tamanho_cabecalho);
+    memcpy(cabecalho, conteudo, tamanho_cabecalho); // carrega as contagens das coleções
     if (calcular_tamanho(tamanho_cabecalho, colecoes, quantidade, &esperado) < 0)
         return -1;
-    if (tamanho != esperado) {
+    if (tamanho != esperado) { // rejeita conteúdo truncado ou excedente
         errno = EINVAL;
         return -1;
     }
@@ -256,7 +259,7 @@ int carregar_colecoes(const char *caminho, void *cabecalho, size_t tamanho_cabec
     resultado = decodificar_colecoes(conteudo, tamanho, cabecalho, tamanho_cabecalho, validar_versao, colecoes, quantidade);
     int erro = errno;
     free(conteudo);
-    if (resultado < 0) {
+    if (resultado < 0) { // desfaz alocações parciais
         for (size_t i = 0; i < quantidade; ++i) {
             free(colecoes[i].registros);
             colecoes[i].registros = NULL;
@@ -295,7 +298,7 @@ int carregar_registros(const char *caminho, void **registros, size_t *quantidade
     *quantidade = 0u;
     if (resultado != 1)
         return resultado;
-    if (cabecalho.tamanho_registro != tamanho_registro) {
+    if (cabecalho.tamanho_registro != tamanho_registro) { // confere o formato dos registros
         free(colecao.registros);
         errno = EINVAL;
         return -1;

@@ -4,20 +4,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* quantidade aponta para o campo correspondente dentro do cabeçalho.
- * Na leitura, registros recebe a coleção alocada; na escrita, contém os dados. */
 struct arquivo {
-    const uint64_t *quantidade;
+    const uint64_t *quantidade; // aponta para a contagem no cabeçalho
     size_t tamanho_registro;
-    void *registros;
+    void *registros; // fornecidos na escrita, alocados na leitura
 };
 
 int salvar_colecoes(const char *caminho, const void *cabecalho, size_t tamanho_cabecalho, const struct arquivo *colecoes, size_t quantidade);
-/* Quando validar_versao é verdadeiro, o primeiro uint32_t deve ter a versão esperada. */
+// versão opcional no uint32_t inicial
 int carregar_colecoes(const char *caminho, void *cabecalho, size_t tamanho_cabecalho, int validar_versao, struct arquivo *colecoes, size_t quantidade);
 
 int criar_diretorio(const char *caminho);
-/* Retorna 1 se carregou, 0 se não existe, -1 em erro. */
+// 1 lido, 0 ausente, -1 erro
 int carregar_arquivo(const char *caminho, unsigned char **dados, size_t *tamanho);
 int carregar_arquivo_exato(const char *caminho, void *dados, size_t tamanho);
 int salvar_arquivo(const char *caminho, const void *dados, size_t tamanho);

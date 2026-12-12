@@ -31,7 +31,7 @@ struct cabecalho_arquivo {
     int64_t estoque_reservado[QUANTIDADE_SERVICOS];
     uint64_t obrigacoes_pendentes[QUANTIDADE_SERVICOS];
     uint32_t sequencia_transmicoes;
-    uint64_t ultima_linha_csv;
+    uint64_t ultima_linha_csv; // posição para retomar o csv
     uint64_t ultimo_ciclo_aplicado;
     uint64_t quantidade_historico;
     uint64_t quantidade_fila;
@@ -42,7 +42,7 @@ struct dados_municipio {
     struct transmicao_municipal *historico;
     size_t quantidade_historico;
     size_t capacidade_historico;
-    uint32_t *fila;
+    uint32_t *fila; // ids pendentes em ordem de chegada
     size_t quantidade_fila;
     size_t capacidade_fila;
 };
@@ -158,7 +158,7 @@ static int validar_dados_municipais(const struct dados_municipio *dados, uint16_
             errno = EINVAL;
             return -1;
         }
-        ++reservas[transmicao->servico];
+        ++reservas[transmicao->servico]; // confere reservas com a fila
         ++indice_fila;
     }
 
@@ -173,7 +173,7 @@ static int carregar_dados(const char *caminho, uint16_t municipio_id_global, str
     memset(dados, 0, sizeof(*dados));
     struct arquivo colecoes[] = { {&dados->estado.quantidade_historico, sizeof(*dados->historico), NULL}, {&dados->estado.quantidade_fila, sizeof(*dados->fila), NULL} };
     int resultado = carregar_colecoes(caminho, &dados->estado, sizeof(dados->estado), 0, colecoes, 2u);
-    if (resultado == 0) {
+    if (resultado == 0) { // aplica a cota inicial sem arquivo salvo
         dados->estado.estoque_disponivel[CONSULTA] = COTA_INICIAL_MUNICIPIO;
         dados->estado.estoque_disponivel[VACINA] = COTA_INICIAL_MUNICIPIO;
         return salvar_dados(caminho, dados);
@@ -211,7 +211,7 @@ static void liberar_dados(struct dados_municipio *dados) {
 }
 
 static struct transmicao_municipal *localizar_transmicao(struct dados_municipio *dados, uint32_t id_transmicao) {
-    uint32_t sequencia = id_transmicao & MASCARA_SEQUENCIA_TRANSMICAO;
+    uint32_t sequencia = id_transmicao & MASCARA_SEQUENCIA_TRANSMICAO; // isola a sequência com &
     if (sequencia > 0u && sequencia <= dados->quantidade_historico && dados->historico[sequencia - 1u].id_transmicao == id_transmicao)
         return &dados->historico[sequencia - 1u];
     return NULL;
@@ -232,11 +232,11 @@ static int aplicar_estoques(uint16_t municipio_id_global, const struct quadro *r
     uint64_t estoque_vacinas;
     uint16_t municipio_recebedor;
 
-    if (requisicao->tamanho != 42u) {
+    if (requisicao->tamanho != 42u) { // rejeita reposição com formato inválido
         errno = EPROTO;
         return -1;
     }
-    municipio_recebedor = ler_u16(requisicao->corpo);
+    municipio_recebedor = ler_u16(requisicao->corpo); // extrai o destino do quadro
     id_ciclo = ler_u64(requisicao->corpo + 34);
     estoque_consultas = ler_u64(requisicao->corpo + 2);
     estoque_vacinas = ler_u64(requisicao->corpo + 10);
@@ -244,21 +244,22 @@ static int aplicar_estoques(uint16_t municipio_id_global, const struct quadro *r
         errno = EPROTO;
         return -1;
     }
-    if (id_ciclo > dados->estado.ultimo_ciclo_aplicado) {
+    if (id_ciclo > dados->estado.ultimo_ciclo_aplicado) { // aplica somente ciclos novos
         struct cabecalho_arquivo anterior = dados->estado;
+        // substitui a cota da consulta
         dados->estado.estoque_disponivel[CONSULTA] = (int64_t)estoque_consultas;
         dados->estado.estoque_disponivel[VACINA] = (int64_t)estoque_vacinas;
         dados->estado.obrigacoes_pendentes[CONSULTA] = ler_u64(requisicao->corpo + 18);
         dados->estado.obrigacoes_pendentes[VACINA] = ler_u64(requisicao->corpo + 26);
         dados->estado.ultimo_ciclo_aplicado = id_ciclo;
         if (salvar_dados(caminho_estoque, dados) < 0) {
-            dados->estado = anterior;
+            dados->estado = anterior; // desfaz a reposição se a gravação falhar
             return -1;
         }
         printf("[Município %u] estoques atualizados: %" PRId64 " consultas, %" PRId64 " vacinas.\n", municipio_id_global, dados->estado.estoque_disponivel[CONSULTA], dados->estado.estoque_disponivel[VACINA]);
         fflush(stdout);
     }
-    escrever_u16(confirmacao, municipio_id_global);
+    escrever_u16(confirmacao, municipio_id_global); // confirma depois da gravação
     confirmacao[2] = 1u;
     escrever_u64(confirmacao + 3, id_ciclo);
     return 0;
@@ -284,21 +285,22 @@ static int concluir_transmicao(struct dados_municipio *dados, uint32_t id_transm
 
     if (transmicao == NULL || transmicao->situacao != TRANSMICAO_PENDENTE)
         return 0;
-    if (situacao == TRANSMICAO_PENDENTE)
+    if (situacao == TRANSMICAO_PENDENTE) // mantém a reserva enquanto o estado processa
         return 0;
     if (transmicao->servico >= QUANTIDADE_SERVICOS || dados->estado.estoque_reservado[transmicao->servico] <= 0) {
         errno = EINVAL;
         return -1;
     }
-    if (dados->quantidade_fila == 0u || dados->fila[0] != id_transmicao) {
+    if (dados->quantidade_fila == 0u || dados->fila[0] != id_transmicao) { // conclui pela ordem da fila
         errno = EINVAL;
         return -1;
     }
-    if (situacao == TRANSMICAO_CONCLUIDA)
+    if (situacao == TRANSMICAO_CONCLUIDA) // desconta somente o atendimento aprovado
         --dados->estado.estoque_disponivel[transmicao->servico];
-    --dados->estado.estoque_reservado[transmicao->servico];
+    --dados->estado.estoque_reservado[transmicao->servico]; // libera a reserva também na rejeição
     transmicao->situacao = situacao;
     transmicao->motivo_rejeicao = motivo_rejeicao;
+    // desloca os pedidos restantes para o início da fila
     memmove(dados->fila, dados->fila + 1u, (dados->quantidade_fila - 1u) * sizeof(*dados->fila));
     --dados->quantidade_fila;
     return salvar_dados(caminho_estoque, dados);
@@ -312,23 +314,23 @@ static int interpretar_linha_csv(char *linha, uint16_t municipio_id_global, uint
     unsigned long long id_convertido;
 
     texto_id = aparar_espacos(linha);
-    if (*texto_id == '\0' || *texto_id == '#')
+    if (*texto_id == '\0' || *texto_id == '#') // pula linhas vazias ou comentadas
         return 0;
     separador = strchr(texto_id, ',');
     if (separador == NULL) {
         fprintf(stderr, "[Município %u] CSV linha %" PRIu64 " sem vírgula.\n", municipio_id_global, numero_linha);
         return 0;
     }
-    *separador = '\0';
+    *separador = '\0'; // separa o id e o serviço no próprio buffer
     texto_id = aparar_espacos(texto_id);
     texto_servico = aparar_espacos(separador + 1);
     if (strchr(texto_servico, ',') != NULL) {
         fprintf(stderr, "[Município %u] CSV linha %" PRIu64 " possui colunas extras.\n", municipio_id_global, numero_linha);
         return 0;
     }
-    if (strcmp(texto_id, "user_id") == 0)
+    if (strcmp(texto_id, "user_id") == 0) // pula o cabeçalho do csv
         return 0;
-    errno = 0;
+    errno = 0; // permite detectar erro da conversão atual
     id_convertido = strtoull(texto_id, &fim_id, 10);
     if (errno == ERANGE || texto_id[0] == '-' || texto_id[0] == '\0' || *fim_id != '\0' || interpretar_servico(texto_servico, servico) < 0 || !validar_id_usuario((uint64_t)id_convertido)) {
         fprintf(stderr, "[Município %u] CSV linha %" PRIu64 " inválida.\n", municipio_id_global, numero_linha);
@@ -341,21 +343,22 @@ static int interpretar_linha_csv(char *linha, uint16_t municipio_id_global, uint
 static int reservar_atendimento(struct dados_municipio *dados, uint16_t municipio_id_global, uint64_t id_usuario, enum servico servico) {
     struct transmicao_municipal transmicao;
 
+    // a sequência precisa caber em 19 bits
     if (dados->estado.sequencia_transmicoes == MASCARA_SEQUENCIA_TRANSMICAO) {
         errno = EOVERFLOW;
         return -1;
     }
     if (reservar_historico(dados) < 0 || reservar_fila(dados) < 0)
         return -1;
-    ++dados->estado.sequencia_transmicoes;
+    ++dados->estado.sequencia_transmicoes; // atribui nova sequência ao pedido
     transmicao.id_transmicao = criar_id_transmicao(municipio_id_global, dados->estado.sequencia_transmicoes);
     transmicao.id_usuario = id_usuario;
     transmicao.servico = (uint8_t)servico;
     transmicao.situacao = TRANSMICAO_PENDENTE;
     transmicao.motivo_rejeicao = 0u;
     dados->historico[dados->quantidade_historico++] = transmicao;
-    dados->fila[dados->quantidade_fila++] = transmicao.id_transmicao;
-    ++dados->estado.estoque_reservado[servico];
+    dados->fila[dados->quantidade_fila++] = transmicao.id_transmicao; // agenda o envio pelo id
+    ++dados->estado.estoque_reservado[servico]; // reserva a cota até a resposta final
     return 0;
 }
 
@@ -364,17 +367,18 @@ static int processar_linha_csv(uint8_t codigo_estado, uint16_t municipio_id_glob
     enum servico servico;
     int linha_valida;
 
-    if (numero_linha <= dados->estado.ultima_linha_csv)
+    if (numero_linha <= dados->estado.ultima_linha_csv) // pula linhas já gravadas
         return 0;
     linha_valida = interpretar_linha_csv(linha, municipio_id_global, numero_linha, &id_usuario, &servico);
     if (linha_valida) {
+        // a cota já reservada fica indisponível para novos pedidos
         if (dados->estado.estoque_disponivel[servico] - dados->estado.estoque_reservado[servico] <= 0) {
             printf("[Estado %u, município %u] %s indisponível para o usuário %" PRIu64 ".\n", codigo_estado, municipio_id_global, servico == CONSULTA ? "consulta" : "vacina", id_usuario);
         } else if (reservar_atendimento(dados, municipio_id_global, id_usuario, servico) < 0) {
             return -1;
         }
     }
-    dados->estado.ultima_linha_csv = numero_linha;
+    dados->estado.ultima_linha_csv = numero_linha; // avanço persistido junto da fila
     if (salvar_dados(caminho_estoque, dados) < 0)
         return -1;
     if (linha_valida)
@@ -391,16 +395,16 @@ static int consumir_csv(uint8_t codigo_estado, uint16_t municipio_id_global, str
 
     arquivo = fopen(caminho_csv, "r");
     if (arquivo == NULL)
-        return errno == ENOENT ? 0 : -1;
+        return errno == ENOENT ? 0 : -1; // csv ausente significa fila sem novos pedidos
     while ((tamanho = getline(&linha, &capacidade, arquivo)) >= 0) {
-        ++numero_linha;
+        ++numero_linha; // conta também linhas vazias e cabeçalhos
         if (processar_linha_csv(codigo_estado, municipio_id_global, dados, caminho_estoque, linha, numero_linha) < 0) {
             free(linha);
             fclose(arquivo);
             return -1;
         }
     }
-    if (ferror(arquivo)) {
+    if (ferror(arquivo)) { // distingue falha de leitura do fim do arquivo
         free(linha);
         fclose(arquivo);
         return -1;
@@ -425,40 +429,43 @@ static int processar_eventos(int cliente, int sinais, uint32_t programa_estado, 
     int64_t proximo_evento = 0;
     int aguardando = 0;
 
-    while (getppid() == pid_estado) {
+    while (getppid() == pid_estado) { // encerra se o estado sair
         int64_t agora = tempo_ms();
         int espera = INTERVALO_VERIFICAR_ESTADO_MS;
         int enviando = enviados < total_envios;
         if (agora < 0)
             return -1;
         if (dados->quantidade_fila > 0u && agora >= proximo_evento) {
-            if (aguardando) {
+            if (aguardando) { // prazo da resposta esgotado
                 aguardando = 0;
                 proximo_evento = agora + INTERVALO_TENTATIVA_MS;
             } else {
-                id_transmicao = dados->fila[enviando ? enviados : 0u];
+                id_transmicao = dados->fila[enviando ? enviados : 0u]; // envia todos antes de consultar
                 struct transmicao_municipal *transmicao = localizar_transmicao(dados, id_transmicao);
                 if (transmicao == NULL) {
                     errno = EINVAL;
                     return -1;
                 }
-                ++id_chamada;
+                ++id_chamada; // novo id rpc para cada tentativa
                 int resultado = enviando ? enviar_requisicao(cliente, id_chamada, programa_estado, transmicao, municipio_id_global) : consultar_transmicao(cliente, id_chamada, programa_estado, id_transmicao, municipio_id_global);
                 aguardando = resultado == 0;
+                // agenda o prazo da resposta ou a próxima tentativa
                 proximo_evento = agora + (aguardando ? PRAZO_RPC_MS : INTERVALO_TENTATIVA_MS);
             }
         }
+        // limita o poll ao prazo do próximo pedido
         if (dados->quantidade_fila > 0u && proximo_evento - agora < espera)
             espera = (int)(proximo_evento - agora);
+        // sinais, reposições e respostas
         struct pollfd eventos[] = { {sinais, POLLIN, 0}, {rpc_descritor(), POLLIN, 0}, {aguardando ? cliente : -1, POLLIN, 0} };
         int prontos = poll(eventos, 3u, espera);
-        if (prontos < 0 && errno != EINTR)
+        if (prontos < 0 && errno != EINTR) // só abandona o laço em falha real
             return -1;
         if (prontos <= 0)
             continue;
-        if ((eventos[0].revents & POLLIN) != 0)
+        if ((eventos[0].revents & POLLIN) != 0) // recebe o pedido de encerramento
             return 0;
-        if ((eventos[1].revents & POLLIN) != 0)
+        if ((eventos[1].revents & POLLIN) != 0) // atende reposição enquanto espera resposta
             rpc_atender();
         if ((eventos[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 || (eventos[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 || (eventos[2].revents & POLLNVAL) != 0) {
             errno = EIO;
@@ -468,16 +475,18 @@ static int processar_eventos(int cliente, int sinais, uint32_t programa_estado, 
             continue;
         uint8_t resposta[7];
         int recebido = rpc_receber(cliente, id_chamada, resposta, sizeof(resposta));
-        if (recebido == 0)
+        if (recebido == 0) // continua esperando a resposta da chamada atual
             continue;
         aguardando = 0;
         proximo_evento = agora + INTERVALO_TENTATIVA_MS;
+        // tenta novamente após resposta incompatível
         if (recebido < 0 || ler_u32(resposta) != id_transmicao || resposta[4] > TRANSMICAO_REJEITADA)
             continue;
         if (enviando) {
-            ++enviados;
+            ++enviados; // avança após o estado receber o pedido
             proximo_evento = 0;
         } else if (resposta[4] != TRANSMICAO_PENDENTE) {
+            // encerra o pedido após consultar a situação final
             if (concluir_transmicao(dados, id_transmicao, resposta[4], ler_u16(resposta + 5), caminho_estoque) < 0)
                 return -1;
             proximo_evento = 0;
@@ -516,7 +525,7 @@ int executar_municipio(int canal_pronto, uint8_t codigo_estado, uint16_t porta_r
         return 1;
     }
     int cliente = rpc_abrir_cliente(porta_rpc_estado);
-    if (cliente >= 0 && write(canal_pronto, &pronto, 1u) == 1)
+    if (cliente >= 0 && write(canal_pronto, &pronto, 1u) == 1) // avisa ao estado que pode prosseguir
         resultado = 0;
     if (resultado < 0)
         perror("Não foi possível iniciar o cliente RPC municipal");

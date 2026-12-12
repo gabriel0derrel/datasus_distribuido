@@ -74,7 +74,7 @@ struct cabecalho_dados_estado {
     uint64_t quantidade_fila;
 };
 
-struct corte_mensal {
+struct corte_mensal { // ponto de retomada da compensação
     uint32_t versao;
     uint64_t id_ciclo;
     uint8_t etapa;
@@ -164,7 +164,7 @@ int main(int argc, char *argv[]) {
     if (porta_estado_lida == 0ul)
         porta_estado_lida = PORTA_ESTADO_BASE + codigo_estado_lido;
 
-    (void)signal(SIGPIPE, SIG_IGN);
+    (void)signal(SIGPIPE, SIG_IGN); // deixa a escrita sinalizar falha pelo retorno
 
     if (carregar_dados_estado(&dados, diretorio_dados, (uint8_t)codigo_estado_lido) < 0) {
         perror("Não foi possível carregar os dados do Estado");
@@ -175,6 +175,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     if (corte.etapa == CICLO_COMPENSACAO_RECEBIDA) {
+        // conserva só os bits já confirmados
         corte.municipios_com_estoque_enviado &= corte.municipios_com_confirmacao;
         if (salvar_arquivo(corte.caminho, &corte, sizeof(corte)) < 0) {
             perror("Não foi possível retomar os envios municipais");
@@ -220,6 +221,7 @@ int main(int argc, char *argv[]) {
         }
         if ((corte.etapa == CICLO_INATIVO || corte.etapa == CICLO_CONCLUIDO) && processar_fila_transmicoes(&dados, (uint8_t)codigo_estado_lido, 0) < 0)
             perror("Não foi possível processar a fila municipal");
+        // mensagens da federação, chamadas municipais e sinais
         struct pollfd descritores[] = { {descritor_federacao, POLLIN, 0}, {rpc_descritor(), POLLIN, 0}, {sinais, POLLIN, 0} };
         resultado = poll(descritores, 3u, 1000);
         if (resultado < 0 && errno != EINTR) {
@@ -228,7 +230,7 @@ int main(int argc, char *argv[]) {
         }
         if (resultado <= 0)
             continue;
-        if (descritores[2].revents != 0)
+        if (descritores[2].revents != 0) // sinal pronto para encerrar
             break;
         int falhou = (descritores[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
         if (!falhou && (descritores[0].revents & POLLIN) != 0) {
@@ -362,12 +364,12 @@ static int registrar_na_federacao(const char *endereco_federacao, uint16_t porta
     descritor = conectar_tcp(endereco_federacao, porta_federacao, endereco_bind, porta_estado);
     if (descritor < 0)
         return -1;
-    limite.tv_sec = TEMPO_ESPERA_REDE;
+    limite.tv_sec = TEMPO_ESPERA_REDE; // limita a espera pelo cadastro
     limite.tv_usec = 0;
     (void)setsockopt(descritor, SOL_SOCKET, SO_RCVTIMEO, &limite, sizeof(limite));
     (void)setsockopt(descritor, SOL_SOCKET, SO_SNDTIMEO, &limite, sizeof(limite));
 
-    corpo[0] = codigo_estado;
+    corpo[0] = codigo_estado; // monta a identificação anunciada à federação
     escrever_u16(corpo + 1, porta_estado);
     corpo[3] = (uint8_t)tamanho_endereco;
     memcpy(corpo + 4, endereco_anunciado, tamanho_endereco);
@@ -412,14 +414,14 @@ static int iniciar_municipios(struct municipio_local municipios[MUNICIPIOS_POR_E
             errno = ENAMETOOLONG;
             return -1;
         }
-        if (pipe(canal_pronto) < 0)
+        if (pipe(canal_pronto) < 0) // canal para avisar que o rpc está pronto
             return -1;
-        pid = fork();
+        pid = fork(); // cria o processo do município
         if (pid == 0) {
             int resultado;
             close(canal_pronto[0]);
             close(sinais);
-            rpc_fechar_copia();
+            rpc_fechar_copia(); // preserva o registro rpc do estado
             resultado = executar_municipio(canal_pronto[1], codigo_estado, porta_rpc_estado, codigo_municipio, pid_estado, caminho_csv, caminho_estoque);
             _exit(resultado);
         }
@@ -430,7 +432,7 @@ static int iniciar_municipios(struct municipio_local municipios[MUNICIPIOS_POR_E
         }
         municipios[indice].pid = pid;
         do {
-            recebido = read(canal_pronto[0], &pronto, 1u);
+            recebido = read(canal_pronto[0], &pronto, 1u); // aguarda a abertura do serviço municipal
         } while (recebido < 0 && errno == EINTR);
         close(canal_pronto[0]);
         if (recebido != 1 || pronto != 1u) {
@@ -532,6 +534,7 @@ static int registrar_atendimento(struct dados_estado *dados, uint8_t codigo_esta
         errno = EINVAL;
         return -1;
     }
+    // atendimento no município de origem dispensa compensação
     if (estado_origem == codigo_estado && municipio_origem == codigo_municipio_servidor)
         return 0;
 
@@ -540,8 +543,8 @@ static int registrar_atendimento(struct dados_estado *dados, uint8_t codigo_esta
             errno = ERANGE;
             return -1;
         }
-        ++dados->compensacoes.saldo_interno[indice_servidor][servico];
-        --dados->compensacoes.saldo_interno[indice_origem][servico];
+        ++dados->compensacoes.saldo_interno[indice_servidor][servico]; // credita o prestador
+        --dados->compensacoes.saldo_interno[indice_origem][servico]; // debita o município de origem
         return 0;
     }
 
@@ -550,6 +553,7 @@ static int registrar_atendimento(struct dados_estado *dados, uint8_t codigo_esta
         errno = ERANGE;
         return -1;
     }
+    // detalha a dívida pelo município de origem
     if (adicionar_divida_municipal(dados, estado_origem, municipio_origem, servico) < 0)
         return -1;
     ++dados->dividas[posicao];
@@ -558,7 +562,7 @@ static int registrar_atendimento(struct dados_estado *dados, uint8_t codigo_esta
 }
 
 static int processar_fila_transmicoes(struct dados_estado *dados, uint8_t codigo_estado, int ciclo_ativo) {
-    while (!ciclo_ativo && dados->quantidade_fila > 0u) {
+    while (!ciclo_ativo && dados->quantidade_fila > 0u) { // adia atendimentos durante a compensação
         uint32_t id_transmicao = dados->fila[0];
         struct transmicao_estado *transmicao = localizar_transmicao_estado(dados, id_transmicao);
         if (transmicao == NULL) {
@@ -570,12 +574,12 @@ static int processar_fila_transmicoes(struct dados_estado *dados, uint8_t codigo
             transmicao->motivo_rejeicao = 0u;
         } else {
             transmicao->situacao = TRANSMICAO_REJEITADA;
-            transmicao->motivo_rejeicao = (uint16_t)errno;
+            transmicao->motivo_rejeicao = (uint16_t)errno; // guarda o motivo para a consulta
             errno = 0;
         }
         memmove(dados->fila, dados->fila + 1u, (dados->quantidade_fila - 1u) * sizeof(*dados->fila));
         --dados->quantidade_fila;
-        if (salvar_dados_completos(dados) < 0) {
+        if (salvar_dados_completos(dados) < 0) { // grava o resultado junto da fila atualizada
             (void)restaurar_dados_completos(dados);
             return -1;
         }
@@ -586,14 +590,16 @@ static int processar_fila_transmicoes(struct dados_estado *dados, uint8_t codigo
 static int finalizar_ciclo_estado(struct dados_estado *dados, struct corte_mensal *corte, uint8_t codigo_estado) {
     unsigned int indice;
     unsigned int servico;
+    // ajusta os bits dos municípios para 1
     uint16_t confirmacoes_esperadas = (uint16_t)((1u << MUNICIPIOS_POR_ESTADO) - 1u);
 
     if ((corte->municipios_com_confirmacao & confirmacoes_esperadas) != confirmacoes_esperadas)
         return 0;
+    // mantém as obrigações restantes para o próximo ciclo
     for (indice = 0; indice < MUNICIPIOS_POR_ESTADO; ++indice)
         for (servico = 0; servico < QUANTIDADE_SERVICOS; ++servico)
             dados->compensacoes.obrigacoes[indice][servico] = corte->obrigacoes_novas[indice][servico];
-    memset(dados->dividas, 0, sizeof(dados->dividas));
+    memset(dados->dividas, 0, sizeof(dados->dividas)); // limpa os débitos do ciclo concluído
     memset(dados->compensacoes.saldo_interno, 0, sizeof(dados->compensacoes.saldo_interno));
     memset(dados->compensacoes.credito_externo, 0, sizeof(dados->compensacoes.credito_externo));
     free(dados->dividas_municipais);
@@ -624,14 +630,16 @@ static int atender_municipio(struct dados_estado *dados, uint16_t codigo_municip
         return -1;
     }
     uint32_t id_transmicao = ler_u32(requisicao->corpo);
+    // descarta os bits da sequência
     uint16_t municipio_transmicao = (uint16_t)(id_transmicao >> BITS_SEQUENCIA_TRANSMICAO);
     if (municipio_transmicao != codigo_municipio) {
-        errno = EPROTO;
+        errno = EPROTO; // id pertence a outro município
         return -1;
     }
     if (requisicao->tipo == MSG_CONSULTA_TRANSMICAO && requisicao->tamanho == 6u && ler_u16(requisicao->corpo + 4) == codigo_municipio) {
         struct transmicao_estado *transmicao = localizar_transmicao_estado(dados, id_transmicao);
         memcpy(resposta, requisicao->corpo, 4u);
+        // a consulta devolve a situação registrada no histórico
         resposta[4] = transmicao == NULL ? TRANSMICAO_REJEITADA : transmicao->situacao;
         escrever_u16(resposta + 5, transmicao == NULL ? ENOENT : transmicao->motivo_rejeicao);
         return 0;
@@ -649,6 +657,7 @@ static int atender_municipio(struct dados_estado *dados, uint16_t codigo_municip
             if (novo == NULL)
                 return -1;
             dados->historico = novo;
+            // abre espaço sem alterar a ordem dos ids
             memmove(&dados->historico[indice + 1u], &dados->historico[indice], (dados->quantidade_historico - indice) * sizeof(*novo));
             ++dados->quantidade_historico;
             existente = &dados->historico[indice];
@@ -658,12 +667,13 @@ static int atender_municipio(struct dados_estado *dados, uint16_t codigo_municip
             existente->servico = requisicao->corpo[12];
             existente->situacao = TRANSMICAO_PENDENTE;
             existente->motivo_rejeicao = 0u;
+            // grava o pedido pendente antes de responder
             if (enfileirar_transmicao(dados, id_transmicao) < 0 || salvar_dados_completos(dados) < 0) {
-                (void)restaurar_dados_completos(dados);
+                (void)restaurar_dados_completos(dados); // recupera o estado gravado
                 return -1;
             }
         } else if (existente->municipio_prestador != codigo_municipio || existente->id_usuario != ler_u64(requisicao->corpo + 4) || existente->servico != requisicao->corpo[12]) {
-            errno = EPROTO;
+            errno = EPROTO; // o reenvio deve repetir os dados do pedido
             return -1;
         }
         escrever_u32(resposta, id_transmicao);
@@ -694,7 +704,7 @@ static int atender_rpc_estado(uint32_t procedimento, const uint8_t *pedido, uint
 
 static int calcular_saldo_municipal(const struct corte_mensal *corte, unsigned int indice, unsigned int servico, int64_t *estoque, uint64_t *obrigacao) {
     int64_t interno = corte->compensacoes.saldo_interno[indice][servico];
-    /* Os outros três termos são int32_t e cabem juntos em int64_t. */
+    // o ajuste em 64 bits evita estouro nas parcelas de 32 bits
     int64_t ajuste = (int64_t)COTA_INICIAL_MUNICIPIO + corte->compensacoes.credito_externo[indice][servico] - corte->debitos_municipais[indice][servico] - corte->compensacoes.obrigacoes[indice][servico];
     if ((ajuste > 0 && interno > INT64_MAX - ajuste) || (ajuste < 0 && interno < INT64_MIN - ajuste)) {
         errno = ERANGE;
@@ -702,7 +712,7 @@ static int calcular_saldo_municipal(const struct corte_mensal *corte, unsigned i
     }
     int64_t saldo = interno + ajuste;
     *estoque = saldo > 0 ? saldo : 0;
-    *obrigacao = saldo < 0 ? (uint64_t)(-(saldo + 1)) + 1u : 0u;
+    *obrigacao = saldo < 0 ? (uint64_t)(-(saldo + 1)) + 1u : 0u; // saldo negativo vira obrigação
     return 0;
 }
 
@@ -753,10 +763,10 @@ static int criar_relatorio_estado(const struct dados_estado *dados, const struct
         return -1;
     escrever_u64(corpo, corte->id_ciclo);
     corpo[8] = codigo_estado;
-    for (size_t i = 0; i < TAMANHO_VETOR_DIVIDAS; ++i)
+    for (size_t i = 0; i < TAMANHO_VETOR_DIVIDAS; ++i) // codifica as dívidas do corte
         escrever_u32(corpo + 9u + i * 4u, (uint32_t)corte->dividas[i]);
     for (unsigned int servico = 0; servico < QUANTIDADE_SERVICOS; ++servico) {
-        uint64_t obrigacoes = 0u;
+        uint64_t obrigacoes = 0u; // soma as obrigações municipais por serviço
         for (size_t i = 0; i < MUNICIPIOS_POR_ESTADO; ++i)
             obrigacoes += (uint64_t)corte->compensacoes.obrigacoes[i][servico];
         escrever_u64(corpo + 9u + TAMANHO_VETOR_DIVIDAS * 4u + servico * 8u, obrigacoes);
@@ -777,7 +787,7 @@ static int criar_relatorio_estado(const struct dados_estado *dados, const struct
 static int distribuir_cotas(struct dados_estado *dados, struct corte_mensal *corte, uint8_t codigo_estado) {
     unsigned int indice;
     unsigned int servico;
-    int64_t total_estoques[QUANTIDADE_SERVICOS] = {0};
+    int64_t total_estoques[QUANTIDADE_SERVICOS] = {0}; // confere a distribuição antes dos envios
     int64_t total_obrigacoes[QUANTIDADE_SERVICOS] = {0};
 
     if (corte->etapa != CICLO_COMPENSACAO_RECEBIDA) {
@@ -793,7 +803,7 @@ static int distribuir_cotas(struct dados_estado *dados, struct corte_mensal *cor
                 errno = ERANGE;
                 return -1;
             }
-            total_estoques[servico] += estoque;
+            total_estoques[servico] += estoque; // soma as cotas por serviço
             total_obrigacoes[servico] += (int64_t)obrigacao;
             corte->obrigacoes_novas[indice][servico] = (int32_t)obrigacao;
         }
@@ -801,6 +811,7 @@ static int distribuir_cotas(struct dados_estado *dados, struct corte_mensal *cor
     for (servico = 0; servico < QUANTIDADE_SERVICOS; ++servico) {
         int64_t total_liquido;
         int64_t esperado;
+        // confere o saldo líquido municipal com o estadual
         if (corte->estoque_estado[servico] > INT64_MAX || corte->deficit_estado[servico] > INT64_MAX || subtrair_saldo(total_estoques[servico], total_obrigacoes[servico], &total_liquido) < 0 || subtrair_saldo((int64_t)corte->estoque_estado[servico], (int64_t)corte->deficit_estado[servico], &esperado) < 0 || total_liquido != esperado) {
             errno = ERANGE;
             return -1;
@@ -811,13 +822,13 @@ static int distribuir_cotas(struct dados_estado *dados, struct corte_mensal *cor
 
     for (indice = 0; indice < MUNICIPIOS_POR_ESTADO; ++indice) {
         uint16_t codigo_municipio = (uint16_t)(codigo_estado * MUNICIPIOS_POR_ESTADO + indice);
-        uint16_t mascara = (uint16_t)(1u << indice);
+        uint16_t mascara = (uint16_t)(1u << indice); // seleciona apenas este município
         uint8_t corpo[42];
         int64_t consultas;
         int64_t vacinas;
         uint64_t obrigacao_consulta;
         uint64_t obrigacao_vacina;
-        if ((corte->municipios_com_confirmacao & mascara) != 0u)
+        if ((corte->municipios_com_confirmacao & mascara) != 0u) // pula reposições confirmadas
             continue;
         if (calcular_saldo_municipal(corte, indice, CONSULTA, &consultas, &obrigacao_consulta) < 0 || calcular_saldo_municipal(corte, indice, VACINA, &vacinas, &obrigacao_vacina) < 0)
             return -1;
@@ -827,12 +838,13 @@ static int distribuir_cotas(struct dados_estado *dados, struct corte_mensal *cor
         escrever_u64(corpo + 18, obrigacao_consulta);
         escrever_u64(corpo + 26, obrigacao_vacina);
         escrever_u64(corpo + 34, corte->id_ciclo);
-        corte->municipios_com_estoque_enviado |= mascara;
+        corte->municipios_com_estoque_enviado |= mascara; // registra a tentativa antes da chamada
         if (salvar_arquivo(corte->caminho, corte, sizeof(*corte)) < 0)
             return -1;
         uint8_t confirmacao[11];
         int resultado = rpc_chamar(RPC_PROGRAMA_MUNICIPIO(codigo_municipio), MSG_REPOSICAO_MUNICIPAL, corpo, sizeof(corpo), confirmacao, sizeof(confirmacao), 1u);
         struct pollfd pendente = {rpc_descritor(), POLLIN, 0};
+        // atende pedidos municipais pendentes entre reposições
         while (poll(&pendente, 1u, 0) > 0 && (pendente.revents & POLLIN) != 0)
             rpc_atender();
         if (resultado < 0)
@@ -841,7 +853,7 @@ static int distribuir_cotas(struct dados_estado *dados, struct corte_mensal *cor
             errno = EPROTO;
             return -1;
         }
-        corte->municipios_com_confirmacao |= mascara;
+        corte->municipios_com_confirmacao |= mascara; // liga o bit confirmado para retomada
         if (salvar_arquivo(corte->caminho, corte, sizeof(*corte)) < 0)
             return -1;
     }
@@ -854,10 +866,10 @@ static int atender_federacao(struct dados_estado *dados, struct corte_mensal *co
         uint32_t tamanho = 0u;
         uint64_t id_ciclo = ler_u64(requisicao->corpo);
         if (corte->etapa == CICLO_INATIVO || (corte->etapa == CICLO_CONCLUIDO && corte->id_ciclo != id_ciclo)) {
-            struct corte_mensal novo = *corte;
+            struct corte_mensal novo = *corte; // prepara a cópia do novo ciclo
             novo.id_ciclo = id_ciclo;
             novo.etapa = CICLO_RELATORIO_ENVIADO;
-            memcpy(novo.dividas, dados->dividas, sizeof(novo.dividas));
+            memcpy(novo.dividas, dados->dividas, sizeof(novo.dividas)); // fixa as dívidas do ciclo
             novo.compensacoes = dados->compensacoes;
             novo.municipios_com_estoque_enviado = 0u;
             novo.municipios_com_confirmacao = 0u;
@@ -870,6 +882,7 @@ static int atender_federacao(struct dados_estado *dados, struct corte_mensal *co
             errno = EBUSY;
             return -1;
         }
+        // monta o relatório com as dívidas do corte
         if (criar_relatorio_estado(dados, corte, codigo_estado, &relatorio, &tamanho) < 0)
             return -1;
         int resultado = enviar_quadro(descritor_federacao, MSG_RELATORIO_ESTADUAL, relatorio, tamanho);
@@ -888,7 +901,7 @@ static int atender_federacao(struct dados_estado *dados, struct corte_mensal *co
             return -1;
         }
         if (corte->etapa == CICLO_CONCLUIDO) {
-            escrever_u64(confirmacao, id_ciclo);
+            escrever_u64(confirmacao, id_ciclo); // confirma novamente o ciclo concluído
             confirmacao[8] = 1u;
             return enviar_quadro(descritor_federacao, MSG_CONFIRMACAO_COMPENSACAO, confirmacao, sizeof(confirmacao));
         }
@@ -899,7 +912,7 @@ static int atender_federacao(struct dados_estado *dados, struct corte_mensal *co
         struct corte_mensal novo = *corte;
         uint16_t recebidos = 0u;
         memset(novo.debitos_municipais, 0, sizeof(novo.debitos_municipais));
-        novo.estoque_estado[CONSULTA] = ler_u64(requisicao->corpo + 9u);
+        novo.estoque_estado[CONSULTA] = ler_u64(requisicao->corpo + 9u); // lê os saldos estaduais
         novo.estoque_estado[VACINA] = ler_u64(requisicao->corpo + 17u);
         novo.deficit_estado[CONSULTA] = ler_u64(requisicao->corpo + 25u);
         novo.deficit_estado[VACINA] = ler_u64(requisicao->corpo + 33u);
@@ -917,12 +930,12 @@ static int atender_federacao(struct dados_estado *dados, struct corte_mensal *co
                 errno = EINVAL;
                 return -1;
             }
-            recebidos |= (uint16_t)(1u << local);
+            recebidos |= (uint16_t)(1u << local); // marca o município para detectar duplicatas
             novo.debitos_municipais[local][CONSULTA] = (int32_t)consultas;
             novo.debitos_municipais[local][VACINA] = (int32_t)vacinas;
         }
         novo.etapa = CICLO_COMPENSACAO_RECEBIDA;
-        if (salvar_arquivo(novo.caminho, &novo, sizeof(novo)) < 0)
+        if (salvar_arquivo(novo.caminho, &novo, sizeof(novo)) < 0) // grava antes de confirmar à federação
             return -1;
         if (corte->etapa == CICLO_RELATORIO_ENVIADO)
             printf("[Estado %u] estoque do ciclo %" PRIu64 ": %" PRIu64 " consultas, %" PRIu64 " vacinas.\n", codigo_estado, id_ciclo, novo.estoque_estado[CONSULTA], novo.estoque_estado[VACINA]);
@@ -944,8 +957,8 @@ static void encerrar_municipios(struct municipio_local municipios[MUNICIPIOS_POR
     unsigned int indice;
     for (indice = 0; indice < MUNICIPIOS_POR_ESTADO; ++indice)
         if (municipios[indice].pid > 0)
-            (void)kill(municipios[indice].pid, SIGTERM);
+            (void)kill(municipios[indice].pid, SIGTERM); // pede o encerramento do filho
     for (indice = 0; indice < MUNICIPIOS_POR_ESTADO; ++indice)
         if (municipios[indice].pid > 0)
-            (void)waitpid(municipios[indice].pid, NULL, 0);
+            (void)waitpid(municipios[indice].pid, NULL, 0); // recolhe o processo após a saída
 }

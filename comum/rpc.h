@@ -12,13 +12,12 @@ int rpc_iniciar(uint32_t programa, atendimento_rpc atender);
 int rpc_descritor(void);
 uint16_t rpc_porta(void);
 void rpc_atender(void);
-/* Fecha a cópia herdada pelo fork sem retirar o registro do processo pai. */
-void rpc_fechar_copia(void);
+void rpc_fechar_copia(void); // fecha cópia herdada e preserva registro do pai
 void rpc_encerrar(void);
 int rpc_chamar(uint32_t programa, uint32_t procedimento, const void *pedido, uint32_t tamanho_pedido, void *resposta, uint32_t tamanho_resposta, unsigned int segundos);
 int rpc_abrir_cliente(uint16_t porta);
 int rpc_enviar(int descritor, uint32_t id_chamada, uint32_t programa, uint32_t procedimento, const void *pedido, uint32_t tamanho_pedido);
-/* Retorna 1 para a resposta esperada, 0 se ainda não chegou e -1 em erro. */
+// 1 resposta esperada, 0 aguardando, -1 erro
 int rpc_receber(int descritor, uint32_t id_chamada, void *resposta, uint32_t tamanho_resposta);
 
 #endif

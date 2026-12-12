@@ -13,7 +13,7 @@
 #define BITS_CODIGO_MUNICIPIO 13u
 #define BITS_CODIGO_ESTADO 5u
 #define BITS_SEQUENCIA_TRANSMICAO 19u
-#define MASCARA_SEQUENCIA_TRANSMICAO UINT32_C(0x7ffff)
+#define MASCARA_SEQUENCIA_TRANSMICAO UINT32_C(0x7ffff) // mantém os 19 bits inferiores
 
 enum servico {
     CONSULTA = 0,
@@ -26,14 +26,13 @@ enum situacao_transmicao {
     TRANSMICAO_REJEITADA = 2
 };
 
-/* Campos do ID, da esquerda para a direita: pessoa[46], estado[5], município[13]. */
 uint8_t estado_usuario(uint64_t id_usuario);
 uint16_t municipio_usuario(uint64_t id_usuario);
+// id com pessoa[46], estado[5], município[13]
 uint64_t criar_id_usuario(uint64_t codigo_pessoa, uint8_t id_estado, uint16_t id_municipio);
 unsigned int indice_divida(uint8_t id_estado, enum servico servico);
 uint32_t criar_id_transmicao(uint16_t municipio_id_global, uint32_t sequencia);
 
-/* Permite que o laço monitore SIGINT e SIGTERM com poll(). */
-int abrir_sinais_encerramento(void);
+int abrir_sinais_encerramento(void); // entrega sigint e sigterm ao poll
 
 #endif

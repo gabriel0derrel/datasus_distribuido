@@ -20,10 +20,10 @@ uint32_t calcular_crc32(const uint8_t *dados, uint32_t tamanho) {
 
     for (indice = 0; indice < tamanho; ++indice) {
         unsigned int bit;
-        crc ^= dados[indice];
+        crc ^= dados[indice]; // xor incorpora o próximo byte
         for (bit = 0; bit < 8u; ++bit) {
-            uint32_t mascara = (uint32_t)-(int32_t)(crc & 1u);
-            crc = (crc >> 1u) ^ (UINT32_C(0xedb88320) & mascara);
+            uint32_t mascara = (uint32_t)-(int32_t)(crc & 1u); // bit baixo vira máscara cheia ou 0
+            crc = (crc >> 1u) ^ (UINT32_C(0xedb88320) & mascara); // aplica o polinômio se o bit era 1
         }
     }
     return crc ^ UINT32_C(0xffffffff);
@@ -35,7 +35,7 @@ static int escrever_tudo(int descritor, const uint8_t *dados, size_t tamanho) {
     while (total < tamanho) {
         ssize_t escritos = write(descritor, dados + total, tamanho - total);
         if (escritos < 0) {
-            if (errno == EINTR)
+            if (errno == EINTR) // repete a escrita interrompida
                 continue;
             return -1;
         }
@@ -48,7 +48,7 @@ static int escrever_tudo(int descritor, const uint8_t *dados, size_t tamanho) {
     return 0;
 }
 
-/* 1: leitura completa, 0: EOF antes de qualquer byte, -1: falha/truncamento. */
+// 1 completo, 0 fim limpo, -1 erro ou truncamento
 static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho, int64_t limite_ms) {
     size_t total = 0;
 
@@ -76,16 +76,16 @@ static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho, int64_t limit
                 errno = ETIMEDOUT;
             return -1;
         }
-        lidos = recv(descritor, dados + total, tamanho - total, MSG_DONTWAIT);
+        lidos = recv(descritor, dados + total, tamanho - total, MSG_DONTWAIT); // respeita o prazo do poll
         if (lidos < 0) {
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) // volta a esperar dados
                 continue;
             return -1;
         }
         if (lidos == 0) {
             if (total == 0)
                 return 0;
-            errno = EPROTO;
+            errno = EPROTO; // conexão fechada no meio da leitura
             return -1;
         }
         total += (size_t)lidos;
@@ -94,7 +94,7 @@ static int ler_tudo(int descritor, uint8_t *dados, size_t tamanho, int64_t limit
 }
 
 uint16_t ler_u16(const uint8_t *dados) {
-    return (uint16_t)(((uint16_t)dados[0] << 8u) | (uint16_t)dados[1]);
+    return (uint16_t)(((uint16_t)dados[0] << 8u) | (uint16_t)dados[1]); // byte 0 nos bits altos
 }
 
 uint32_t ler_u32(const uint8_t *dados) {
@@ -102,7 +102,7 @@ uint32_t ler_u32(const uint8_t *dados) {
 }
 
 uint64_t ler_u64(const uint8_t *dados) {
-    return ((uint64_t)ler_u32(dados) << 32u) | (uint64_t)ler_u32(dados + 4);
+    return ((uint64_t)ler_u32(dados) << 32u) | (uint64_t)ler_u32(dados + 4); // une 2 metades de 32 bits
 }
 
 void escrever_u16(uint8_t *dados, uint16_t valor) {
@@ -133,14 +133,14 @@ int enviar_quadro(int descritor, uint8_t tipo, const void *corpo, uint32_t taman
         return -1;
     }
 
-    tamanho_conteudo = tamanho + TAMANHO_CRC;
+    tamanho_conteudo = tamanho + TAMANHO_CRC; // conta também os 4 bytes do crc32
     tamanho_total = TAMANHO_CABECALHO_QUADRO + (size_t)tamanho_conteudo;
     quadro = malloc(tamanho_total);
     if (quadro == NULL)
         return -1;
 
     escrever_u32(quadro, ASSINATURA_QUADRO);
-    quadro[4] = 1u; /* Versão no cabeçalho do quadro TCP. */
+    quadro[4] = 1u; // versão do quadro tcp
     quadro[5] = tipo;
     escrever_u32(quadro + 6, tamanho_conteudo);
     escrever_u32(quadro + TAMANHO_CABECALHO_QUADRO, calcular_crc32((const uint8_t *)corpo, tamanho));
@@ -178,21 +178,23 @@ int receber_quadro(int descritor, struct quadro *quadro_recebido) {
     }
     memset(quadro_recebido, 0, sizeof(*quadro_recebido));
 
+    // cabeçalho e corpo dividem o prazo
     resultado = ler_tudo(descritor, cabecalho, sizeof(cabecalho), limite_ms);
     if (resultado <= 0)
         return resultado;
+    // rejeita quadros de formato desconhecido
     if (ler_u32(cabecalho) != ASSINATURA_QUADRO || cabecalho[4] != 1u) {
         errno = EPROTO;
         return -1;
     }
 
-    tamanho_conteudo = ler_u32(cabecalho + 6);
+    tamanho_conteudo = ler_u32(cabecalho + 6); // tamanho vem após assinatura, versão e tipo
     if (tamanho_conteudo < TAMANHO_CRC || tamanho_conteudo > TAMANHO_MAXIMO_CORPO + TAMANHO_CRC) {
         errno = EMSGSIZE;
         return -1;
     }
 
-    conteudo = malloc(tamanho_conteudo);
+    conteudo = malloc(tamanho_conteudo); // aloca só após validar o tamanho recebido
     if (conteudo == NULL)
         return -1;
     resultado = ler_tudo(descritor, conteudo, tamanho_conteudo, limite_ms);
@@ -201,11 +203,11 @@ int receber_quadro(int descritor, struct quadro *quadro_recebido) {
         return resultado == 0 ? -1 : resultado;
     }
 
-    tamanho_corpo = tamanho_conteudo - TAMANHO_CRC;
+    tamanho_corpo = tamanho_conteudo - TAMANHO_CRC; // crc32 vem antes do corpo
     crc_recebido = ler_u32(conteudo);
     if (crc_recebido != calcular_crc32(conteudo + TAMANHO_CRC, tamanho_corpo)) {
         free(conteudo);
-        errno = EBADMSG;
+        errno = EBADMSG; // corpo recebido diverge do crc32
         return -1;
     }
 

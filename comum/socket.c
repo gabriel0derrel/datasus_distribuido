@@ -22,31 +22,32 @@ static int conectar_com_prazo(int descritor, const struct sockaddr *endereco, so
     int resultado;
     int conectado = 0;
 
+    // usa | para ativar o modo não bloqueante
     if (opcoes < 0 || fcntl(descritor, F_SETFL, opcoes | O_NONBLOCK) < 0)
         return -1;
     if (connect(descritor, endereco, tamanho_endereco) == 0) {
         conectado = 1;
     } else if (errno == EINPROGRESS || errno == EINTR) {
         evento.fd = descritor;
-        evento.events = POLLOUT;
+        evento.events = POLLOUT; // aguarda a conexão com prazo
         evento.revents = 0;
         do {
             resultado = poll(&evento, 1u, TEMPO_CONEXAO_MS);
-        } while (resultado < 0 && errno == EINTR);
+        } while (resultado < 0 && errno == EINTR); // repete se a espera foi interrompida
         if (resultado == 0) {
             errno = ETIMEDOUT;
         } else if (resultado > 0 && getsockopt(descritor, SOL_SOCKET, SO_ERROR, &erro_conexao, &tamanho_erro) == 0) {
-            if (erro_conexao == 0)
+            if (erro_conexao == 0) // so_error igual a 0 confirma a conexão
                 conectado = 1;
             else
                 errno = erro_conexao;
         }
     }
     erro_conexao = errno;
-    if (fcntl(descritor, F_SETFL, opcoes) < 0 && conectado)
+    if (fcntl(descritor, F_SETFL, opcoes) < 0 && conectado) // restaura o modo do socket
         return -1;
     if (!conectado) {
-        errno = erro_conexao;
+        errno = erro_conexao; // preserva o erro da conexão
         return -1;
     }
     return 0;
@@ -92,9 +93,9 @@ static int abrir_socket(const char *endereco, uint16_t porta, int servidor, int 
     }
     (void)snprintf(servico, sizeof(servico), "%u", (unsigned int)porta);
     memset(&criterios, 0, sizeof(criterios));
-    criterios.ai_family = AF_UNSPEC;
+    criterios.ai_family = AF_UNSPEC; // aceita endereços ipv4 e ipv6
     criterios.ai_socktype = SOCK_STREAM;
-    criterios.ai_flags = servidor ? AI_PASSIVE : 0;
+    criterios.ai_flags = servidor ? AI_PASSIVE : 0; // servidor resolve o endereço de escuta
 
     erro = getaddrinfo(endereco, servico, &criterios, &enderecos);
     if (erro != 0) {
@@ -104,10 +105,12 @@ static int abrir_socket(const char *endereco, uint16_t porta, int servidor, int 
 
     for (atual = enderecos; atual != NULL; atual = atual->ai_next) {
         int reutilizar = 1;
+        // tenta cada endereço resolvido
         descritor = socket(atual->ai_family, atual->ai_socktype, atual->ai_protocol);
         if (descritor < 0)
             continue;
         if (servidor) {
+            // facilita reabrir o endereço local
             (void)setsockopt(descritor, SOL_SOCKET, SO_REUSEADDR, &reutilizar, sizeof(reutilizar));
             if (bind(descritor, atual->ai_addr, atual->ai_addrlen) == 0 && listen(descritor, fila_espera) == 0)
                 break;
@@ -140,7 +143,7 @@ int separar_endereco_e_porta(const char *texto, char *endereco, size_t capacidad
         errno = EINVAL;
         return -1;
     }
-    separador = strrchr(texto, ':');
+    separador = strrchr(texto, ':'); // preserva os separadores internos do endereço
     if (separador == NULL || separador == texto || separador[1] == '\0') {
         errno = EINVAL;
         return -1;

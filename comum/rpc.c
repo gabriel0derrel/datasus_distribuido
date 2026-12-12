@@ -22,6 +22,7 @@ static uint32_t programa_servidor;
 static atendimento_rpc atender_pedido;
 
 static bool_t xdr_mensagem(XDR *xdr, struct mensagem_rpc *mensagem) {
+    // xdr converte tamanho, corpo e crc32
     return xdr_u_int(xdr, &mensagem->tamanho) && mensagem->tamanho <= RPC_TAMANHO_MAXIMO && xdr_opaque(xdr, mensagem->corpo, mensagem->tamanho) && xdr_u_int(xdr, &mensagem->crc);
 }
 
@@ -34,7 +35,7 @@ static bool_t xdr_vazio(XDR *xdr, void *dados) {
 static void despachar(struct svc_req *pedido, SVCXPRT *transporte) {
     struct mensagem_rpc entrada = {0}, saida = {0};
 
-    if (pedido->rq_proc == NULLPROC) {
+    if (pedido->rq_proc == NULLPROC) { // consulta de disponibilidade
         (void)svc_sendreply(transporte, (xdrproc_t)xdr_vazio, NULL);
         return;
     }
@@ -42,6 +43,7 @@ static void despachar(struct svc_req *pedido, SVCXPRT *transporte) {
         svcerr_decode(transporte);
         return;
     }
+    // confere o crc32 antes de atender
     if (entrada.crc != calcular_crc32((uint8_t *)entrada.corpo, entrada.tamanho) || atender_pedido(pedido->rq_proc, (uint8_t *)entrada.corpo, entrada.tamanho, (uint8_t *)saida.corpo, &saida.tamanho) < 0 || saida.tamanho > RPC_TAMANHO_MAXIMO) {
         svcerr_systemerr(transporte);
     } else {
@@ -52,21 +54,21 @@ static void despachar(struct svc_req *pedido, SVCXPRT *transporte) {
 }
 
 int rpc_iniciar(uint32_t programa, atendimento_rpc atender) {
-    servidor = svcudp_create(RPC_ANYSOCK);
+    servidor = svcudp_create(RPC_ANYSOCK); // escolhe porta udp livre
     if (servidor == NULL) {
         errno = EIO;
         return -1;
     }
-    /* O registro e as chamadas usam a versão 1 do programa ONC RPC. */
-    (void)pmap_unset(programa, 1u);
+    (void)pmap_unset(programa, 1u); // programa rpc na versão 1
+    // registra a porta do serviço no rpcbind
     if (!svc_register(servidor, programa, 1u, despachar, IPPROTO_UDP)) {
         svc_destroy(servidor);
         servidor = NULL;
-        errno = ECONNREFUSED;
+        errno = ECONNREFUSED; // registro do serviço falhou
         return -1;
     }
     programa_servidor = programa;
-    atender_pedido = atender;
+    atender_pedido = atender; // define a rotina chamada por despachar
     return 0;
 }
 
@@ -93,6 +95,7 @@ void rpc_encerrar(void) {
         struct sockaddr_in endereco = {0};
         endereco.sin_family = AF_INET;
         endereco.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        // remove apenas o próprio registro
         if (pmap_getport(&endereco, programa_servidor, 1u, IPPROTO_UDP) == servidor->xp_port)
             svc_unregister(programa_servidor, 1u);
     }
@@ -112,11 +115,12 @@ int rpc_chamar(uint32_t programa, uint32_t procedimento, const void *pedido, uin
     entrada.tamanho = tamanho_pedido;
     memcpy(entrada.corpo, pedido, tamanho_pedido);
     entrada.crc = calcular_crc32((uint8_t *)entrada.corpo, entrada.tamanho);
-    cliente = clnt_create("127.0.0.1", programa, 1u, "udp");
+    cliente = clnt_create("127.0.0.1", programa, 1u, "udp"); // localiza a porta pelo programa rpc
     if (cliente == NULL) {
         errno = ECONNREFUSED;
         return -1;
     }
+    // aguarda resposta com prazo
     resultado = clnt_call(cliente, procedimento, (xdrproc_t)xdr_mensagem, (char *)&entrada, (xdrproc_t)xdr_mensagem, (char *)&saida, limite);
     clnt_destroy(cliente);
     if (resultado != RPC_SUCCESS || saida.tamanho != tamanho_resposta || saida.crc != calcular_crc32((uint8_t *)saida.corpo, saida.tamanho)) {
@@ -136,10 +140,11 @@ int rpc_abrir_cliente(uint16_t porta) {
     int descritor = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (descritor < 0)
         return -1;
+    // fixa o destino dos datagramas
     if (connect(descritor, (const struct sockaddr *)&endereco, sizeof(endereco)) < 0) {
         int erro = errno;
         close(descritor);
-        errno = erro;
+        errno = erro; // mantém o erro após fechar o socket
         return -1;
     }
     return descritor;
@@ -158,7 +163,7 @@ int rpc_enviar(int descritor, uint32_t id_chamada, uint32_t programa, uint32_t p
     entrada.tamanho = tamanho_pedido;
     memcpy(entrada.corpo, pedido, tamanho_pedido);
     entrada.crc = calcular_crc32((uint8_t *)entrada.corpo, entrada.tamanho);
-    chamada.rm_xid = id_chamada;
+    chamada.rm_xid = id_chamada; // associa a resposta ao pedido
     chamada.rm_direction = CALL;
     chamada.rm_call.cb_rpcvers = RPC_MSG_VERSION;
     chamada.rm_call.cb_prog = programa;
@@ -166,9 +171,9 @@ int rpc_enviar(int descritor, uint32_t id_chamada, uint32_t programa, uint32_t p
     chamada.rm_call.cb_proc = procedimento;
     chamada.rm_call.cb_cred = _null_auth;
     chamada.rm_call.cb_verf = _null_auth;
-    xdrmem_create(&xdr, datagrama, sizeof(datagrama), XDR_ENCODE);
+    xdrmem_create(&xdr, datagrama, sizeof(datagrama), XDR_ENCODE); // serializa no buffer antes do envio
     int codificado = xdr_callmsg(&xdr, &chamada) && xdr_mensagem(&xdr, &entrada);
-    u_int tamanho = xdr_getpos(&xdr);
+    u_int tamanho = xdr_getpos(&xdr); // envia somente os bytes codificados
     xdr_destroy(&xdr);
     if (!codificado) {
         errno = EPROTO;
@@ -184,9 +189,12 @@ int rpc_receber(int descritor, uint32_t id_chamada, void *resposta, uint32_t tam
     struct mensagem_rpc saida = {0};
     XDR xdr;
 
+    // detecta datagramas maiores que o buffer
     ssize_t tamanho = recv(descritor, datagrama, sizeof(datagrama), MSG_TRUNC);
     if (tamanho < 0)
+        // erros temporários permitem esperar novamente
         return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
+    // ignora resposta de outra chamada
     if ((size_t)tamanho < sizeof(uint32_t) || ler_u32(datagrama) != id_chamada)
         return 0;
     if ((size_t)tamanho > sizeof(datagrama)) {
@@ -194,7 +202,7 @@ int rpc_receber(int descritor, uint32_t id_chamada, void *resposta, uint32_t tam
         return -1;
     }
     retorno.acpted_rply.ar_verf.oa_base = verificador;
-    retorno.acpted_rply.ar_results.where = (char *)&saida;
+    retorno.acpted_rply.ar_results.where = (char *)&saida; // direciona a decodificação para a resposta
     retorno.acpted_rply.ar_results.proc = (xdrproc_t)xdr_mensagem;
     xdrmem_create(&xdr, (char *)datagrama, (u_int)tamanho, XDR_DECODE);
     int decodificado = xdr_replymsg(&xdr, &retorno) && xdr_getpos(&xdr) == (u_int)tamanho;
