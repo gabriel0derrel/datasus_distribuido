@@ -996,6 +996,11 @@ static int atender_federacao(struct dados_estado *dados,
         novo.etapa = CICLO_COMPENSACAO_RECEBIDA;
         if (salvar_ciclo(&novo) < 0)
             return -1;
+        if (corte->etapa == CICLO_RELATORIO_ENVIADO)
+            printf("[Estado %u] estoque do ciclo %" PRIu64 ": %" PRIu64
+                   " consultas, %" PRIu64 " vacinas.\n",
+                   codigo_estado, id_ciclo, novo.estoque_estado[CONSULTA],
+                   novo.estoque_estado[VACINA]);
         *corte = novo;
         write_u64(confirmacao, id_ciclo);
         confirmacao[8] = 1u;

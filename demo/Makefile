@@ -54,7 +54,7 @@ estado-1: $(BUILD_DIR)/estado
 logs:
 	@mkdir -p logs
 	@touch logs/federacao.log logs/estado-0.log logs/estado-1.log
-	tail -F logs/federacao.log logs/estado-0.log logs/estado-1.log
+	tail -n +1 -F logs/federacao.log logs/estado-0.log logs/estado-1.log
 
 reset:
 	rm -rf -- data logs

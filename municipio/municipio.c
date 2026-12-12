@@ -488,7 +488,7 @@ static int processar_linha_csv(
                PRIu64 ".\n", codigo_estado, municipio_global,
                nome_servico(servico),
                (uint64_t)id_convertido);
-        goto salvar_linha;
+        goto registrar_linha_consumida;
     }
     if (dados->estado.sequencia_transacoes == TRANSACTION_SEQUENCE_MASK) {
         errno = EOVERFLOW;
@@ -506,9 +506,15 @@ static int processar_linha_csv(
     dados->historico[dados->quantidade_historico++] = transacao;
     dados->fila[dados->quantidade_fila++] = transacao.id_transacao;
     ++dados->estado.estoque_reservado[servico];
+
+registrar_linha_consumida:
     dados->estado.ultima_linha_csv = numero_linha;
     if (salvar_dados(caminho_estoque, dados) < 0)
         return -1;
+    printf("[Município %u] usuário %" PRIu64
+           ", Estado de origem %u, município de origem %u.\n",
+           municipio_global, numero_linha, (uint64_t)id_convertido,
+           user_state_id(id_convertido), user_municipality_id(id_convertido));
     return 0;
 
 salvar_linha:
@@ -628,6 +634,10 @@ int executar_municipio(int canal_pronto, uint8_t codigo_estado,
         close(canal_pronto);
         return 1;
     }
+    printf("[Município %u] estoque inicial: %" PRId64 " consultas, %" PRId64 " vacinas.\n",
+           codigo_municipio, dados.estado.estoque_disponivel[CONSULTA],
+           dados.estado.estoque_disponivel[VACINA]);
+    fflush(stdout);
     contexto_rpc.dados = &dados;
     contexto_rpc.caminho = caminho_estoque;
     contexto_rpc.municipio = codigo_municipio;
@@ -661,9 +671,6 @@ int executar_municipio(int canal_pronto, uint8_t codigo_estado,
         resultado = acompanhar_pendentes(codigo_estado, codigo_municipio,
                                           &dados, caminho_estoque);
     if (resultado == 0) {
-        printf("[Município %u] ativo; aguardando atualizações de estoque do Estado.\n",
-               codigo_municipio);
-        fflush(stdout);
         while (!encerrando) {
             struct timespec espera = {1, 0};
             while (nanosleep(&espera, &espera) < 0 && errno == EINTR &&
