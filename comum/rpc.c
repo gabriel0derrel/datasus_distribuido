@@ -43,11 +43,11 @@ static void despachar(struct svc_req *pedido, SVCXPRT *transporte) {
         svcerr_decode(transporte);
         return;
     }
-    // confere o crc32 antes de atender
+    // confere o crc32 de cada pedido antes do atendimento rpc
     if (entrada.crc != calcular_crc32((uint8_t *)entrada.corpo, entrada.tamanho) || atender_pedido(pedido->rq_proc, (uint8_t *)entrada.corpo, entrada.tamanho, (uint8_t *)saida.corpo, &saida.tamanho) < 0 || saida.tamanho > RPC_TAMANHO_MAXIMO) {
         svcerr_systemerr(transporte);
     } else {
-        saida.crc = calcular_crc32((uint8_t *)saida.corpo, saida.tamanho);
+        saida.crc = calcular_crc32((uint8_t *)saida.corpo, saida.tamanho); // acompanha a resposta rpc
         (void)svc_sendreply(transporte, (xdrproc_t)xdr_mensagem, (char *)&saida);
     }
     (void)svc_freeargs(transporte, (xdrproc_t)xdr_mensagem, (char *)&entrada);
@@ -60,7 +60,7 @@ int rpc_iniciar(uint32_t programa, atendimento_rpc atender) {
         return -1;
     }
     (void)pmap_unset(programa, 1u); // programa rpc na versão 1
-    // registra a porta do serviço no rpcbind
+    // registra no rpcbind a porta atribuída ao serviço
     if (!svc_register(servidor, programa, 1u, despachar, IPPROTO_UDP)) {
         svc_destroy(servidor);
         servidor = NULL;
@@ -162,7 +162,7 @@ int rpc_enviar(int descritor, uint32_t id_chamada, uint32_t programa, uint32_t p
     }
     entrada.tamanho = tamanho_pedido;
     memcpy(entrada.corpo, pedido, tamanho_pedido);
-    entrada.crc = calcular_crc32((uint8_t *)entrada.corpo, entrada.tamanho);
+    entrada.crc = calcular_crc32((uint8_t *)entrada.corpo, entrada.tamanho); // acompanha o pedido rpc
     chamada.rm_xid = id_chamada; // associa a resposta ao pedido
     chamada.rm_direction = CALL;
     chamada.rm_call.cb_rpcvers = RPC_MSG_VERSION;

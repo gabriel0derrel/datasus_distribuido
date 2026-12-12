@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define RPC_PROGRAMA_ESTADO(id) (UINT32_C(0x30000000) + (id))
-#define RPC_PROGRAMA_MUNICIPIO(id) (UINT32_C(0x20000000) + (id))
+#define RPC_PROGRAMA_MUNICIPIO(id) (UINT32_C(0x20000000) + (id)) // programa único pelo id global municipal
 
 typedef int (*atendimento_rpc)(uint32_t procedimento, const uint8_t *pedido, uint32_t tamanho_pedido, uint8_t *resposta, uint32_t *tamanho_resposta);
 

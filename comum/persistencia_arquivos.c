@@ -161,7 +161,7 @@ int salvar_arquivo(const char *caminho, const void *dados, size_t tamanho) {
     descritor = open(temporario, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (descritor < 0)
         return -1;
-    // sincroniza antes de publicar
+    // sincroniza a gravação antes de substituir o binário de retomada
     if (escrever_tudo(descritor, dados, tamanho) < 0 || fsync(descritor) < 0) {
         erro = errno;
         close(descritor);

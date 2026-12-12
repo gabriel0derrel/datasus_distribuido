@@ -18,13 +18,13 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PORTA_FEDERACAO_PADRAO 1701u
-#define INTERVALO_MENSAL_SEGUNDOS 300u
-#define TEMPO_RETORNO_ESTADO_SEGUNDOS 240u
+#define PORTA_FEDERACAO_PADRAO 1701u // porta da demo local
+#define INTERVALO_MENSAL_SEGUNDOS 300u // 5 minutos por mês simulado
+#define TEMPO_RETORNO_ESTADO_SEGUNDOS 240u // 4 minutos desde o início do ciclo
 #define TEMPO_IDENTIFICACAO_ESTADO_SEGUNDOS 5u
 #define TAMANHO_ENDERECO 256u
 
-struct estado_persistente {
+struct estado_persistente { // cadastro e etapa salva para retomada do estado
     char endereco[TAMANHO_ENDERECO];
     uint16_t porta;
     uint8_t cadastrado;
@@ -37,15 +37,15 @@ struct estado_persistente {
 };
 
 struct relatorio_persistente {
-    uint64_t obrigacoes[QUANTIDADE_SERVICOS];
+    uint64_t obrigacoes[QUANTIDADE_SERVICOS]; // total das obrigações municipais anteriores por serviço
 };
 
 struct dados_federacao {
     uint32_t versao;
     uint64_t id_ciclo;
-    uint32_t participantes; // 1 bit por estado
+    uint32_t participantes; // 1 bit por estado cadastrado no início do ciclo
     uint8_t ciclo_ativo;
-    int32_t dividas_estaduais[TAMANHO_VETOR_DIVIDAS];
+    int32_t dividas_estaduais[TAMANHO_VETOR_DIVIDAS]; // 64 posições com saldos líquidos por serviço
     struct estado_persistente estados[LIMITE_ESTADOS];
     struct relatorio_persistente relatorios[LIMITE_ESTADOS];
     uint64_t inicio_ciclo;
@@ -109,7 +109,8 @@ int main(int argc, char *argv[]) {
     unsigned long porta = PORTA_FEDERACAO_PADRAO;
     struct dados_federacao dados;
     struct estado_conectado conexoes[LIMITE_ESTADOS];
-    struct divida_estadual *pilha_estadual = NULL;
+    struct divida_estadual *pilha_estadual = NULL; // dívidas por credor, devedor e serviço
+    // débitos detalhados por id global do município devedor
     struct divida_municipal_recebida *pilha_municipal = NULL;
     size_t quantidade_estadual = 0u;
     size_t quantidade_municipal = 0u;
@@ -369,7 +370,7 @@ static int reiniciar_ciclo(const char *caminho_dados, struct dados_federacao *da
     if (agora < 0)
         return -1;
     ++dados->id_ciclo;
-    dados->participantes = participantes;
+    dados->participantes = participantes; // fixa quem deve enviar relatório e confirmar
     dados->ciclo_ativo = 1u;
     dados->inicio_ciclo = (uint64_t)agora;
     do {
@@ -381,7 +382,7 @@ static int reiniciar_ciclo(const char *caminho_dados, struct dados_federacao *da
         if (!cadastro->cadastrado)
             continue;
         cadastro->inativo = 0u;
-        if (cadastro->id_ciclo != 0u && !cadastro->confirmacao_recebida) // reaproveita o ciclo pendente
+        if (cadastro->id_ciclo != 0u && !cadastro->confirmacao_recebida) // retoma a última etapa pendente
             continue;
         cadastro->id_ciclo = dados->id_ciclo;
         memset(&dados->relatorios[estado], 0, sizeof(dados->relatorios[estado]));
@@ -494,7 +495,7 @@ static int receber_relatorio(const struct quadro *resposta, const char *diretori
         registros[indice].quantidade[CONSULTA] = ler_u64(resposta->corpo + posicao + 3u);
         registros[indice].quantidade[VACINA] = ler_u64(resposta->corpo + posicao + 11u);
     }
-    // confere os totais municipais com as dívidas estaduais
+    // compara débitos municipais e estaduais por credor, devedor e serviço
     if (validar_relatorio((uint8_t)estado, dividas, registros, quantidade) < 0) {
         free(registros);
         return -1;
@@ -608,7 +609,7 @@ static int agrupar_dividas_municipais(const struct dados_federacao *dados, const
                 errno = ERANGE;
                 return -1;
             }
-            // soma os débitos do município por serviço
+            // soma dívidas de credores distintos pelo id global e serviço
             (*agrupadas)[local].quantidade[servico] += registro->quantidade[servico];
         }
     }
@@ -644,7 +645,7 @@ static int criar_compensacao(const char *diretorio, const char *caminho_dados, s
             errno = ERANGE;
             return -1;
         }
-        // inclui obrigações de ciclos anteriores
+        // créditos - débitos - obrigações municipais anteriores, por serviço
         delta = creditos[servico] - debitos[servico] - (int64_t)pendentes;
         if (delta < INT32_MIN || delta > INT32_MAX) {
             errno = ERANGE;
@@ -671,13 +672,14 @@ static int criar_compensacao(const char *diretorio, const char *caminho_dados, s
     corpo[8] = (uint8_t)estado;
     for (servico = 0; servico < QUANTIDADE_SERVICOS; ++servico) {
         int64_t delta = dados->dividas_estaduais[ indice_divida((uint8_t)estado, (enum servico)servico)];
-        int64_t saldo_final = (int64_t)COTA_INICIAL_ESTADO + delta; // aplica o ajuste à cota inicial
-        uint64_t estoque = saldo_final > 0 ? (uint64_t)saldo_final : 0u;
+        int64_t saldo_final = (int64_t)COTA_INICIAL_ESTADO + delta; // parte de 500 por serviço a cada mês
+        uint64_t estoque = saldo_final > 0 ? (uint64_t)saldo_final : 0u; // saldo negativo deixa estoque em 0
         // a soma evita negar int64_min diretamente
         uint64_t deficit = saldo_final < 0 ? (uint64_t)(-(saldo_final + 1)) + 1u : 0u;
         escrever_u64(corpo + 9u + servico * 8u, estoque);
-        escrever_u64(corpo + 25u + servico * 8u, deficit);
+        escrever_u64(corpo + 25u + servico * 8u, deficit); // déficit serve à conferência municipal
     }
+    // detalha os débitos já incluídos no saldo estadual
     escrever_u32(corpo + 41u, (uint32_t)quantidade_agrupadas);
     for (indice = 0; indice < quantidade_agrupadas; ++indice) {
         size_t posicao = 45u + indice * 18u;
@@ -772,6 +774,7 @@ static int enviar_compensacao(const char *diretorio, const char *caminho_dados, 
 
 static int ciclo_completo(const struct dados_federacao *dados) {
     unsigned int estado;
+    // encerra quando todos os participantes ativos confirmam recebimento
     for (estado = 0; estado < LIMITE_ESTADOS; ++estado)
         if ((dados->participantes & (UINT32_C(1) << estado)) != 0u && !dados->estados[estado].inativo && !dados->estados[estado].confirmacao_recebida)
             return 0;
@@ -862,7 +865,7 @@ static int executar_ciclo(const char *diretorio, const char *caminho_dados, stru
         if ((dados->participantes & (UINT32_C(1) << estado)) == 0u || controle->confirmacao_recebida)
             continue;
         if (prazo_encerrado && !controle->inativo && (conexao->descritor < 0 || !controle->relatorio_recebido || controle->compensacao_enviada)) {
-            controle->inativo = 1u; // mantém débitos para retomada
+            controle->inativo = 1u; // preserva débitos e etapa após o prazo de retorno
             if (salvar_arquivo(caminho_dados, dados, sizeof(*dados)) < 0)
                 return -1;
             fprintf(stderr, "Estado %u inativo; etapa do ciclo %" PRIu64 " preservada para retomada.\n", estado, dados->id_ciclo);
@@ -874,7 +877,7 @@ static int executar_ciclo(const char *diretorio, const char *caminho_dados, stru
         else
             conexao->relatorio_solicitado = 1u; // evita repetir o pedido na conexão atual
     }
-    if (!relatorios_completos(dados)) // aguarda os relatórios até o prazo
+    if (!relatorios_completos(dados)) // aguarda relatórios inclusive de estados sem movimento
         return 0;
     // calcula e grava as compensações antes de iniciar os envios
     for (estado = 0; estado < LIMITE_ESTADOS; ++estado) {

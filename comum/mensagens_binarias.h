@@ -9,12 +9,12 @@ enum tipo_mensagem {
     MSG_CADASTRO_ESTADO = 1, // id[1], porta[2], tamanho[1], endereço
     MSG_CONFIRMACAO_CADASTRO = 2,
     MSG_SOLICITACAO_RELATORIO = 5,
-    MSG_RELATORIO_ESTADUAL = 6,
-    MSG_COMPENSACAO_FEDERACAO = 7,
-    MSG_CONFIRMACAO_COMPENSACAO = 8,
+    MSG_RELATORIO_ESTADUAL = 6, // dívidas estaduais, débitos municipais e obrigações
+    MSG_COMPENSACAO_FEDERACAO = 7, // estoque estadual, déficit e débitos por município
+    MSG_CONFIRMACAO_COMPENSACAO = 8, // acusa o recebimento pelo estado
     MSG_PEDIDO_MUNICIPAL = 16,
-    MSG_REPOSICAO_MUNICIPAL = 18,
-    MSG_CONSULTA_TRANSMICAO = 21
+    MSG_REPOSICAO_MUNICIPAL = 18, // novos estoques e obrigações do município
+    MSG_CONSULTA_TRANSMICAO = 21 // consulta o resultado de pedido já enviado
 };
 
 struct quadro { // na rede, assinatura[4], versão[1], tipo[1], tamanho[4], crc32[4], corpo

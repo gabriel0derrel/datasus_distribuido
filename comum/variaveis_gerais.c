@@ -10,7 +10,7 @@ uint8_t estado_usuario(uint64_t id_usuario) {
 }
 
 uint16_t municipio_usuario(uint64_t id_usuario) {
-    return (uint16_t)(id_usuario & 0x1fffu); // pega os 13 bits inferiores
+    return (uint16_t)(id_usuario & 0x1fffu); // extrai o id global dos 13 bits inferiores
 }
 
 uint64_t criar_id_usuario(uint64_t codigo_pessoa, uint8_t id_estado, uint16_t id_municipio) {
@@ -19,12 +19,12 @@ uint64_t criar_id_usuario(uint64_t codigo_pessoa, uint8_t id_estado, uint16_t id
 }
 
 unsigned int indice_divida(uint8_t id_estado, enum servico servico) {
-    // 1 posição por estado e serviço
+    // posição = 2 * id do estado + código do serviço
     return ((unsigned int)id_estado * QUANTIDADE_SERVICOS) + (unsigned int)servico;
 }
 
 uint32_t criar_id_transmicao(uint16_t municipio_id_global, uint32_t sequencia) {
-    // município acima dos 19 bits da sequência
+    // id global nos 13 bits altos, sequência nos 19 restantes
     return (((uint32_t)municipio_id_global & UINT32_C(0x1fff)) << BITS_SEQUENCIA_TRANSMICAO) | (sequencia & MASCARA_SEQUENCIA_TRANSMICAO);
 }
 

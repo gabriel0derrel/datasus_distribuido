@@ -143,6 +143,7 @@ int enviar_quadro(int descritor, uint8_t tipo, const void *corpo, uint32_t taman
     quadro[4] = 1u; // versão do quadro tcp
     quadro[5] = tipo;
     escrever_u32(quadro + 6, tamanho_conteudo);
+    // os quadros entre federação e estado levam o crc32 do corpo
     escrever_u32(quadro + TAMANHO_CABECALHO_QUADRO, calcular_crc32((const uint8_t *)corpo, tamanho));
     if (tamanho > 0u)
         memcpy(quadro + TAMANHO_CABECALHO_QUADRO + TAMANHO_CRC, corpo, tamanho);
@@ -205,6 +206,7 @@ int receber_quadro(int descritor, struct quadro *quadro_recebido) {
 
     tamanho_corpo = tamanho_conteudo - TAMANHO_CRC; // crc32 vem antes do corpo
     crc_recebido = ler_u32(conteudo);
+    // valida a integridade antes de entregar o quadro ao processo
     if (crc_recebido != calcular_crc32(conteudo + TAMANHO_CRC, tamanho_corpo)) {
         free(conteudo);
         errno = EBADMSG; // corpo recebido diverge do crc32
