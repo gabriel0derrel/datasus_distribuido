@@ -7,7 +7,7 @@ Sistema distribuído em três níveis — Federação, Estado e Município — q
 **Protocolo:** RPC entre Município e Estado (pois o *bind* é automático) e Sockets entre Estado e Federação.  
 **Verificação de Integridade:** Hash CRC32 enviado no payload de cada requisição para garantir a confiabilidade dos dados. Sempre que se receber uma requisição, deve-se verificar a integridade.
 
-## Sumário
+## Sumário 
 
 - [Como executar](#como-executar)
 - [Visão geral](#visão-geral)
